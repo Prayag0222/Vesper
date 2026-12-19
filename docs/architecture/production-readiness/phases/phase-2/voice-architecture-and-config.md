@@ -16,7 +16,7 @@ Microphone (16 kHz)
 LLM Response (edith.respond_stream)
   → extract_speech_chunks (sentence/phrase boundary)
   → speech_queue → TextToSpeech.speak_stream (app/voice/tts.py)
-  → TTSProviderRegistry (app/voice/providers/tts_registry.py)
+  → TTSProviderRegistry (app/voice/providers/registry.py)
       ← HybridVoiceRouter (app/voice/providers/routing.py)           [VOICE_ROUTING_MODE, VOICE_ALLOW_CLOUD_FALLBACK, VOICE_PREFERRED_TTS_PROVIDER, VOICE_TTS_PRIORITY, VOICE_PREFERRED_LANGUAGE]
       → Selected TTS Provider:
           - PiperProvider ("piper-en", "piper-hi")                   [local offline ONNX]
@@ -33,8 +33,8 @@ LLM Response (edith.respond_stream)
    - `offline-only`: blocks all cloud (`offline=False`) providers, including fallback, and blocks `EdgeTTSProvider` at the provider boundary.
    - `local-preferred` (default): ranks healthy local providers first; uses cloud fallback only if `VOICE_ALLOW_CLOUD_FALLBACK=true`.
    - `cloud-allowed`: permits cloud providers without making them mandatory; preference, priority, and language compatibility govern ordering, with local fallback on failure.
-4. **Where is the active STT provider selected?** `build_default_stt_registry()` (`app/voice/providers/factory.py`) + `HybridVoiceRouter.rank_stt_candidates()`.
-5. **Where is the active TTS provider selected?** `build_default_tts_registry()` (`app/voice/providers/factory.py`) + `HybridVoiceRouter.rank_tts_candidates()`.
+4. **Where is the active STT provider selected?** `build_default_stt_registry()` (`app/voice/providers/registry.py`) + `HybridVoiceRouter.rank_stt_candidates()`.
+5. **Where is the active TTS provider selected?** `build_default_tts_registry()` (`app/voice/providers/registry.py`) + `HybridVoiceRouter.rank_tts_candidates()`.
 6. **Is Whisper installed, registered, enabled, available and selectable?** No. Whisper is not registered in `STTProviderRegistry`.
 7. **Why does the application still display the instruction about releasing the Whisper model?** Legacy startup print in `app/main.py` (`Say 'hibernate' to release the Whisper model.`).
 8. **Is Indic-Transcribe-Flex the actual production STT provider?** Yes (`IndicTranscribeProvider`, `indic-transcribe-flex`).
@@ -44,7 +44,7 @@ LLM Response (edith.respond_stream)
 12. **Which required environment variables are missing?** None for local offline operation; defaults preserve local behavior.
 13. **Provider status**: See matrix below.
 14. **Can you switch providers without modifying protected Core code?** Yes, via `VOICE_PREFERRED_STT_PROVIDER`, `VOICE_PREFERRED_TTS_PROVIDER`, `VOICE_STT_PRIORITY`, `VOICE_TTS_PRIORITY`, `VOICE_ROUTING_MODE`, and `STTProviderRegistry`/`TTSProviderRegistry` APIs.
-15. **Are provider configuration and model configuration unnecessarily duplicated?** Piper paths are defined in `app/voice/providers/factory.py` and `app/voice/tts.py`; all other settings are centralized in `app/core/config.py`.
+15. **Are provider configuration and model configuration unnecessarily duplicated?** Piper default paths are defined once in `app/voice/providers/registry.py` and reused by `app/voice/tts.py`; all provider contracts live in `app/voice/providers/contracts.py`; all concrete adapters live in `app/voice/providers/adapters.py`; shared registry lifecycle logic is consolidated in `BaseProviderRegistry` (`app/voice/providers/registry.py`); all other settings are centralized in `app/core/config.py`.
 
 ## Provider Capability & Status Matrix
 
