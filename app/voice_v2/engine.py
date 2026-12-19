@@ -632,11 +632,12 @@ class VoiceEngine:
                 "VoiceEngine must be idle before hibernation"
             )
 
-        if self._stt is not None:
+        if getattr(self, "_stt", None) is not None:
             self._stt.close()
 
-        if self._stt_registry is not None:
-            self._stt_registry.close_all()
+        stt_registry = getattr(self, "_stt_registry", None)
+        if stt_registry is not None:
+            stt_registry.close_all()
 
         logger.info(
             "Whisper model cache released; microphone and wake monitor remain active"
@@ -680,11 +681,12 @@ class VoiceEngine:
 
             self._audio_service.stop()
 
-        if self._stt is not None:
+        if getattr(self, "_stt", None) is not None:
             self._stt.close()
 
-        if self._stt_registry is not None:
-            self._stt_registry.close_all()
+        stt_registry = getattr(self, "_stt_registry", None)
+        if stt_registry is not None:
+            stt_registry.close_all()
 
         if self._loopback is not None:
             self._loopback.close()

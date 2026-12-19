@@ -20,8 +20,8 @@ from app.voice.providers.routing import (
     VoiceRoutingPolicy,
     detect_tts_language,
 )
-from app.voice.providers.tts_contracts import TTSCapabilities
-from app.voice.providers.tts_registry import (
+from app.voice.providers.contracts import TTSCapabilities
+from app.voice.providers.registry import (
     NoProviderSelectedError as TTSNoProviderSelectedError,
     TTSProviderRegistry,
 )

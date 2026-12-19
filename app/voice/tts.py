@@ -16,7 +16,12 @@ import sounddevice as sd
 from piper import PiperVoice
 from app.voice.text_normalizer import normalize_for_speech
 from app.core.config import settings
-from app.voice.providers.tts_registry import TTSProviderRegistry, NoProviderSelectedError
+from app.voice.providers.registry import (
+    DEFAULT_ENGLISH_PIPER_PATH,
+    DEFAULT_HINDI_PIPER_PATH,
+    NoProviderSelectedError,
+    TTSProviderRegistry,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -60,13 +65,9 @@ class TextToSpeech:
     # VOICE CONFIGURATION
     # --------------------------------------------------
 
-    ENGLISH_VOICE_PATH = Path(
-        r"D:\Edith\en_US-lessac-medium.onnx"
-    )
+    ENGLISH_VOICE_PATH = DEFAULT_ENGLISH_PIPER_PATH
 
-    HINDI_VOICE_PATH = Path(
-        r"D:\Edith\models\tts\hindi\hi_IN-priyamvada-medium.onnx"
-    )
+    HINDI_VOICE_PATH = DEFAULT_HINDI_PIPER_PATH
 
     AUDIO_QUEUE_SIZE = 4
     QUEUE_TIMEOUT = 0.1

@@ -13,11 +13,13 @@ if str(PROJECT_ROOT) not in sys.path:
 
 import numpy as np
 
-from app.voice.providers.edge_tts_adapter import EdgeTTSProvider
-from app.voice.providers.piper_adapter import PiperProvider
-from app.voice.providers.pocket_hindi_adapter import PocketHindiProvider
-from app.voice.providers.tts_contracts import TTSCapabilities
-from app.voice.providers.tts_registry import (
+from app.voice.providers.adapters import (
+    EdgeTTSProvider,
+    PiperProvider,
+    PocketHindiProvider,
+)
+from app.voice.providers.contracts import TTSCapabilities
+from app.voice.providers.registry import (
     NoProviderSelectedError,
     ProviderNotEnabledError,
     ProviderNotFoundError,
@@ -215,7 +217,7 @@ class TTSFallbackAndLifecycleTests(unittest.TestCase):
 class EdgeTTSProviderTests(unittest.TestCase):
     def test_unavailable_when_online_disabled(self):
         provider = EdgeTTSProvider()
-        with patch("app.voice.providers.edge_tts_adapter.settings") as mock_settings:
+        with patch("app.voice.providers.adapters.settings") as mock_settings:
             mock_settings.HYBRID_TTS_ONLINE_ENABLED = False
             mock_settings.ONLINE_TTS_ENGLISH_VOICE = "en-US-AriaNeural"
             mock_settings.ONLINE_TTS_HINDI_VOICE = "hi-IN-SwaraNeural"
@@ -255,7 +257,7 @@ class PocketHindiProviderTests(unittest.TestCase):
             fake_module.TTS = _FakeTTS
             provider = PocketHindiProvider(model_dir=tmpdir)
             with patch(
-                "app.voice.providers.pocket_hindi_adapter.importlib.import_module",
+                "app.voice.providers.adapters.importlib.import_module",
                 return_value=fake_module,
             ):
                 self.assertTrue(provider.is_available())

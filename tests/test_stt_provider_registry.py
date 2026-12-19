@@ -9,7 +9,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from app.voice.providers.contracts import STTCapabilities
-from app.voice.providers.indic_adapter import IndicTranscribeProvider
+from app.voice.providers.adapters import IndicTranscribeProvider
 from app.voice.providers.registry import (
     NoProviderSelectedError,
     ProviderNotEnabledError,

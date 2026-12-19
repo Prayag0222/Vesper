@@ -84,7 +84,7 @@ class Settings:
         )
     # Secondary Online Provider (Gemini — native API for AQ. keys)
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "").strip()
-    GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
+    GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "").strip()
     GEMINI_TIMEOUT_SECONDS: int = int(
         os.getenv("GEMINI_TIMEOUT_SECONDS", "25")
     )

@@ -14,12 +14,12 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 import app.main as app_main
-from app.voice.providers.factory import (
+from app.voice.providers.registry import (
     build_default_stt_registry,
     build_default_tts_registry,
+    TTSProviderRegistry,
 )
-from app.voice.providers.tts_contracts import TTSCapabilities
-from app.voice.providers.tts_registry import TTSProviderRegistry
+from app.voice.providers.contracts import TTSCapabilities
 from app.voice.tts import TextToSpeech
 from app.voice_v2.engine import VoiceEngine, VoiceEngineConfig
 
@@ -44,7 +44,7 @@ class VoiceRegistryFactoryTests(unittest.TestCase):
             en_path.write_bytes(b"fake-en")
             hi_path.write_bytes(b"fake-hi")
 
-            with patch("app.voice.providers.factory.settings") as mock_settings:
+            with patch("app.voice.providers.registry.settings") as mock_settings:
                 mock_settings.HYBRID_TTS_ONLINE_ENABLED = False
                 offline_reg = build_default_tts_registry(
                     english_voice_path=en_path,
@@ -249,7 +249,7 @@ class ProductionStartupWiringTests(unittest.TestCase):
 
         with (
             patch("app.voice.providers.routing.settings") as mock_routing_settings,
-            patch("app.voice.providers.factory.settings") as mock_factory_settings,
+            patch("app.voice.providers.registry.settings") as mock_factory_settings,
             patch("app.voice_v2.recognition.stt_engine.SpeechToTextEngine", return_value=fake_engine),
             patch("app.voice.tts.sd.OutputStream", return_value=fake_stream),
         ):
@@ -277,10 +277,10 @@ class ProductionStartupWiringTests(unittest.TestCase):
         tts.close()
 
     def test_edge_tts_provider_blocks_cloud_at_provider_boundary_in_offline_only(self):
-        from app.voice.providers.edge_tts_adapter import EdgeTTSProvider
+        from app.voice.providers.adapters import EdgeTTSProvider
 
         provider = EdgeTTSProvider()
-        with patch("app.voice.providers.edge_tts_adapter.settings") as mock_settings:
+        with patch("app.voice.providers.adapters.settings") as mock_settings:
             mock_settings.VOICE_ROUTING_MODE = "offline-only"
             mock_settings.HYBRID_TTS_ONLINE_ENABLED = True
             self.assertFalse(provider.is_available())

@@ -32,7 +32,7 @@ from app.proactive import ProactiveService, ProactiveWorker
 from app.proactive.service import validate_user_consent_message
 from app.core.events import EventType, event_bus
 
-from app.voice.providers.factory import (
+from app.voice.providers.registry import (
     build_default_stt_registry,
     build_default_tts_registry,
 )
