@@ -197,11 +197,16 @@ class ProactiveService:
         return suggestions
 
     def request_tool_action(self, name, arguments=None):
-        """Queue an action through the central gate; this service never executes it."""
+        """Queue an action through the central gate; this service never executes it.
+
+        Uses the local_interactive origin so ordinary proactive actions flow
+        through the same confirmation policy as direct user requests.
+        Autonomous tool execution is disabled by constructor policy.
+        """
         if self.orchestrator is None:
             return {"ok": False, "status": "unavailable", "reason": "No tool orchestrator configured"}
         try:
-            return self.orchestrator.execute(name, arguments or {}, origin="background")
+            return self.orchestrator.execute(name, arguments or {}, origin="local_interactive")
         except Exception:
             return {"ok": False, "status": "denied", "reason": "Authorization gate failed"}
 

@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 from app.core.assistant import VesperAssistant
 from app.llm.client import OllamaClient, PriorityRequestLock
+from app.core.runtime_state import ModelDescriptor
 from app.memory.extractor import MemoryExtractor
 from app.memory.manager import MemoryManager
 from app.memory.workers.extraction_worker import ExtractionWorker
@@ -68,11 +69,18 @@ class MemoryDiagnosticsTests(unittest.TestCase):
         client.online_client = Mock()
         client.online_client.is_configured.return_value = False
 
+        # Mock the authoritative active model so the stub model (not the real
+        # active model) is reported in telemetry.
+        active_descriptor = ModelDescriptor(
+            provider="ollama", model="llama-local-test", display_name="llama-local-test (local)",
+            local=True, runtime="ollama",
+        )
         with (
             patch("app.llm.client.settings.HYBRID_ONLINE_ENABLED", False),
             patch("app.llm.client.orchestrator.fast_route", return_value=None),
             patch("app.llm.client.get_tool_schemas", return_value=[]),
             patch("app.llm.client.urllib.request.urlopen", return_value=_Response()),
+            patch("app.llm.client.model_manager.state.active", active_descriptor),
             self.assertLogs("app.llm.client", level="INFO") as captured,
         ):
             output = list(client.generate_stream([
@@ -88,7 +96,7 @@ class MemoryDiagnosticsTests(unittest.TestCase):
         )
         self.assertRegex(
             log_output,
-            r"\[PERF\] response_total=[\d.]+ms first_token=[\d.]+ms "
+            r"\[PERF\] request_id=[\w-]+ response_total=[\d.]+ms first_token=[\d.]+ms "
             r"provider=ollama model=llama-local-test",
         )
 

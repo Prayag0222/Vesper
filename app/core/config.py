@@ -61,6 +61,17 @@ class Settings:
         "OLLAMA_THINK","FALSE"
     )
 
+    # Memory extraction runs on its own explicit model, independent of the
+    # active conversation provider, so switching conversation providers never
+    # breaks extraction (directive §Phase 2 Workstream 2, §2.10).
+    EDITH_EXTRACTION_MODEL: str = os.getenv(
+        "EDITH_EXTRACTION_MODEL",
+        OLLAMA_MODEL,
+    ).strip()
+    EDITH_EXTRACTION_TIMEOUT_SECONDS: int = int(
+        os.getenv("EDITH_EXTRACTION_TIMEOUT_SECONDS", "30")
+    )
+
     HYBRID_ONLINE_ENABLED: bool = os.getenv(
         "HYBRID_ONLINE_ENABLED",
         "true",
@@ -94,6 +105,36 @@ class Settings:
         os.getenv("ONLINE_TTS_TIMEOUT_SECONDS", "8")
     )
     POCKET_HINDI_TTS_DIR: str = r"D:\Edith\models\tts\pocket_hindi"
+
+    # Hybrid STT/TTS routing policy
+    VOICE_ROUTING_MODE: str = os.getenv(
+        "VOICE_ROUTING_MODE",
+        "local-preferred",
+    ).strip().lower()
+    VOICE_ALLOW_CLOUD_FALLBACK: bool = os.getenv(
+        "VOICE_ALLOW_CLOUD_FALLBACK",
+        "false",
+    ).strip().lower() in {"1", "true", "yes", "on"}
+    VOICE_PREFERRED_STT_PROVIDER: str = os.getenv(
+        "VOICE_PREFERRED_STT_PROVIDER",
+        "",
+    ).strip()
+    VOICE_PREFERRED_TTS_PROVIDER: str = os.getenv(
+        "VOICE_PREFERRED_TTS_PROVIDER",
+        "",
+    ).strip()
+    VOICE_STT_PRIORITY: str = os.getenv(
+        "VOICE_STT_PRIORITY",
+        "",
+    ).strip()
+    VOICE_TTS_PRIORITY: str = os.getenv(
+        "VOICE_TTS_PRIORITY",
+        "",
+    ).strip()
+    VOICE_PREFERRED_LANGUAGE: str = os.getenv(
+        "VOICE_PREFERRED_LANGUAGE",
+        "",
+    ).strip().lower()
     WAKE_WORD_MODEL_PATH: str = os.getenv(
         "WAKE_WORD_MODEL_PATH",
         r"D:\Edith\models\wakeword\hey_vesper.onnx",

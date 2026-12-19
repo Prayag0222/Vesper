@@ -1,0 +1,239 @@
+{
+  "benchmark": "EDITH Voice Hardware Benchmark",
+  "started_local": "2026-12-19T09:31:40.745785+05:30",
+  "system": {
+    "timestamp": "2026-12-19T09:31:40.746463+05:30",
+    "python": "3.13.2 (tags/v3.13.2:4f8bb39, Feb  4 2025, 15:23:48) [MSC v.1942 64 bit (AMD64)]",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "processor": "Intel64 Family 6 Model 141 Stepping 1, GenuineIntel",
+    "logical_cpu_count": 12,
+    "modules": {
+      "torch": true,
+      "faster_whisper": true,
+      "ctranslate2": true,
+      "onnxruntime": true,
+      "silero_vad": true,
+      "piper": true,
+      "sounddevice": true,
+      "psutil": true
+    },
+    "cpu": {
+      "physical_cores": 6,
+      "logical_cores": 12,
+      "ram_total_gb": 15.73,
+      "ram_available_gb": 3.48,
+      "cpu_percent_initial": 10.2
+    },
+    "nvidia_smi": {
+      "available": true,
+      "returncode": 0,
+      "stdout": "NVIDIA GeForce RTX 3050 Laptop GPU, 4096, 0, 3962, 0",
+      "stderr": ""
+    },
+    "nvidia_processes": {
+      "available": true,
+      "returncode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    "ollama_running_models": {
+      "models": []
+    },
+    "torch": {
+      "version": "2.14.0+cpu",
+      "cuda_available": false,
+      "cuda_version": null,
+      "device_count": 0
+    },
+    "ctranslate2": {
+      "version": "4.8.2",
+      "cuda_device_count": 1,
+      "supported_compute_types_cpu": [
+        "float32",
+        "int16",
+        "int8",
+        "int8_float32"
+      ],
+      "supported_compute_types_cuda": [
+        "bfloat16",
+        "float16",
+        "float32",
+        "int8",
+        "int8_bfloat16",
+        "int8_float16",
+        "int8_float32"
+      ]
+    }
+  },
+  "audio_samples": [
+    {
+      "path": "D:\\Edith\\tests\\english.wav",
+      "name": "english.wav",
+      "sample_rate": 16000,
+      "duration_s": 10.688
+    },
+    {
+      "path": "D:\\Edith\\tests\\hindi.wav",
+      "name": "hindi.wav",
+      "sample_rate": 16000,
+      "duration_s": 18.901
+    },
+    {
+      "path": "D:\\Edith\\tests\\hinglish.wav",
+      "name": "hinglish.wav",
+      "sample_rate": 16000,
+      "duration_s": 19.627
+    }
+  ],
+  "stt": {
+    "runs": [
+      {
+        "model": "small",
+        "device": "cpu",
+        "compute_type": "int8",
+        "cpu_threads": 6,
+        "samples": [
+          {
+            "file": "english.wav",
+            "duration_s": 10.688,
+            "warm_runs_s": [
+              2.6058,
+              2.7324,
+              2.6696
+            ],
+            "recognized_text": "Above them, Balu and Mowgli looked up, it was the monkeys, hauling and shrinking. The monkey always made a lot of noise, we heard you, they shattered.",
+            "detected_language": "en",
+            "language_probability": 0.8660532236099243,
+            "errors": [],
+            "first_run_s": 2.7556,
+            "warm_summary": {
+              "runs": 3,
+              "mean_s": 2.6693,
+              "median_s": 2.6696,
+              "min_s": 2.6058,
+              "p90_s": 2.7324,
+              "max_s": 2.7324
+            },
+            "rtf_warm_median": 0.25
+          },
+          {
+            "file": "hindi.wav",
+            "duration_s": 18.901,
+            "warm_runs_s": [
+              3.6442,
+              3.5003,
+              3.5958
+            ],
+            "recognized_text": "बीर्वार एक बहादूर वेक्ति ता उसने कहा तुमहरा राजा है पूरा चान्द के देशा है अगगर जो है आदे चान्द जेशा है परश्या के लोग बोथ खुज ते एस जबाप से",
+            "detected_language": "hi",
+            "language_probability": 0.9787228107452393,
+            "errors": [],
+            "first_run_s": 3.6467,
+            "warm_summary": {
+              "runs": 3,
+              "mean_s": 3.5801,
+              "median_s": 3.5958,
+              "min_s": 3.5003,
+              "p90_s": 3.6442,
+              "max_s": 3.6442
+            },
+            "rtf_warm_median": 0.19
+          },
+          {
+            "file": "hinglish.wav",
+            "duration_s": 19.627,
+            "warm_runs_s": [
+              12.212,
+              12.5901,
+              11.7451
+            ],
+            "recognized_text": "जादवा प्री यह जादवादा यह जादवादा और न्धीद से ब मजा दिस्दरने न्धीद बादा विताते रवादा और रवादा प्री टिन।",
+            "detected_language": "hi",
+            "language_probability": 0.9841214418411255,
+            "errors": [],
+            "first_run_s": 11.7976,
+            "warm_summary": {
+              "runs": 3,
+              "mean_s": 12.1824,
+              "median_s": 12.212,
+              "min_s": 11.7451,
+              "p90_s": 12.5901,
+              "max_s": 12.5901
+            },
+            "rtf_warm_median": 0.622
+          }
+        ],
+        "model_load_s": 2.0409
+      }
+    ],
+    "note": "STT accuracy requires manually checking recognized_text against the known transcript. Use the same audio files for every configuration."
+  },
+  "silero_vad_cpu": {
+    "available": true,
+    "model_load_s": 0.2301,
+    "runs": [
+      {
+        "file": "english.wav",
+        "duration_s": 10.688,
+        "frames": 171008,
+        "warm_summary": {
+          "runs": 3,
+          "mean_s": 0.0765,
+          "median_s": 0.0764,
+          "min_s": 0.0745,
+          "p90_s": 0.0785,
+          "max_s": 0.0785
+        },
+        "real_time_factor": 0.0071,
+        "mean_speech_probability": null
+      },
+      {
+        "file": "hindi.wav",
+        "duration_s": 18.901,
+        "frames": 302080,
+        "warm_summary": {
+          "runs": 3,
+          "mean_s": 0.13,
+          "median_s": 0.1293,
+          "min_s": 0.1286,
+          "p90_s": 0.1322,
+          "max_s": 0.1322
+        },
+        "real_time_factor": 0.0068,
+        "mean_speech_probability": null
+      },
+      {
+        "file": "hinglish.wav",
+        "duration_s": 19.627,
+        "frames": 313856,
+        "warm_summary": {
+          "runs": 3,
+          "mean_s": 0.1334,
+          "median_s": 0.1324,
+          "min_s": 0.1311,
+          "p90_s": 0.1366,
+          "max_s": 0.1366
+        },
+        "real_time_factor": 0.0067,
+        "mean_speech_probability": null
+      }
+    ],
+    "first_run_s": {
+      "english.wav": 0.0799,
+      "hindi.wav": 0.1306,
+      "hinglish.wav": 0.1335
+    }
+  },
+  "piper_cpu": {
+    "runs": []
+  },
+  "wakeword_cpu": {
+    "available": false,
+    "note": "Wake-word model path not supplied; no model file was changed."
+  },
+  "cpu_contention": {
+    "performed": false,
+    "note": "Pass --contention to run concurrent CPU stress probes."
+  },
+  "finished_local": "2026-12-19T09:33:02.300183+05:30"
+}

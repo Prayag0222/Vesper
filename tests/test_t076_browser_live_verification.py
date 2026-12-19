@@ -321,9 +321,9 @@ def test_browser_agent_cannot_bypass_permission_manager():
     from app.agents.agent import BrowserAgent
     registry = ToolRegistry()
     browser_adapter.register_browser_tools(registry)
-    # No host permissions granted -> read-only tabs listing is authorized,
-    # but navigation requires desktop.interact (confirmation/denied).
-    permissions = PermissionManager(granted_permissions=())
+    # `browser_list_tabs` requires desktop.observe (read-only observation),
+    # but navigation requires desktop.interact which is not granted.
+    permissions = PermissionManager(granted_permissions=("desktop.observe",))
     orchestrator = ToolOrchestrator(registry, permission_manager=permissions)
     agent = BrowserAgent(orchestrator, enabled=True,
                          permission_manager=permissions)

@@ -1,0 +1,440 @@
+VESPER — PHASE 2 EXECUTION DIRECTIVE Conversation Intelligence • Memory
+Reliability • Modular Hybrid Voice Repository: D:| Coding agent: Claude
+Code
+
+READ FIRST Read CLAUDE.md, the master production-readiness directive,
+current architecture map, defect register, acceptance matrix, Phase 1
+completion report, and relevant subsystem documentation under:
+docs/architecture/production-readiness/
+
+Phase 0 and Phase 1 are reported complete. Phase 1’s reported final
+suite was 567 passed, 2 skipped, 0 failed. Verify the current git state
+and reports; do not assume the summary proves the current branch is
+unchanged.
+
+MISSION Strengthen the existing VESPER systems into a natural,
+responsive, dependable personal assistant. This is a deep reliability
+and optimization phase, not a rewrite. The systems already exist:
+inspect their real production paths, find root causes, and improve them
+while preserving working architecture.
+
+Phase 2 has exactly THREE workstreams: 1. Natural conversation,
+personality, and contextual continuity. 2. Persistent memory reliability
+and useful recall. 3. Complete modular hybrid voice: STT, VAD, wake
+word, TTS, streaming, playback, interruption, offline operation, and
+cloud fallback.
+
+Do not begin Phase 3 browser/desktop/filesystem work.
+
+================================================================ 1.
+STRICT ENGINEERING RULES
+================================================================
+
+-   Audit before editing. Trace production code paths, not just isolated
+    classes.
+-   Preserve working architecture; make small, dependency-aware changes.
+-   Do not create parallel conversation, memory, or voice systems.
+-   Do not add dependencies or replace subsystems without evidence and
+    rationale.
+-   Every meaningful change needs focused tests and documentation.
+-   Never weaken assertions, permissions, or tests to get a green
+    result.
+-   Distinguish unit/mocked tests from integration, live-provider, and
+    hardware tests. Never report skipped or unexecuted tests as passed.
+-   Never claim success without evidence from the relevant execution
+    path.
+-   Preserve uncommitted user changes. Do not overwrite user data.
+-   Keep secrets out of source, prompts, logs, and reports.
+-   Keep the protected Core protected. VESPER must not modify its own
+    Core or grant itself permissions.
+-   Models, STT/TTS engines, voices, and provider integrations must be
+    managed through trusted configuration/extension interfaces.
+-   Put Phase 2 reports and subsystem documentation under:
+    docs/architecture/production-readiness/phases/phase-2/
+-   Keep plans, reports, diagrams, and benchmark outputs under:
+    docs/architecture/production-readiness/
+-   Put large temporary benchmark outputs under: D:-readiness
+    Add appropriate ignore rules. Do not scatter generated files in the
+    repo root.
+
+================================================================ 2.
+WORKSTREAM ONE — NATURAL CONVERSATION AND VESPER PERSONALITY
+================================================================
+
+CURRENT PROBLEM Conversation feels like a generic chatbot: dry,
+mechanical, and lacking the feeling of a capable personal assistant.
+
+TARGET PERSONALITY VESPER should sound like a composed, intelligent,
+respectful, capable aide: - Natural, warm but not overly emotional. -
+Concise for simple exchanges; detailed when the task requires it. -
+Context-aware and able to continue naturally across turns. - Confident
+only when evidence supports confidence. - Useful status reporting after
+completing real work. - Honest about uncertainty, errors, limitations,
+and incomplete tasks. - Natural in Hindi, English, and mixed
+Hindi-English.
+
+The user prefers respectful address such as “Sir”. Use it naturally
+where it fits. Do NOT begin every sentence with “Sir”, repeat “Yes sir”
+mechanically, or turn personality into canned catchphrases.
+
+Illustrative behavior, not hardcoded templates: - After verified work:
+state what was done and the actual result. - After a search: summarize
+results actually inspected and identify uncertainty. - On failure:
+explain what failed, what was completed, and the next safe step. - On a
+greeting: respond naturally without launching planners or task managers.
+
+AUDIT AND IMPROVE 1. Trace: input -> understanding -> context assembly
+-> memory retrieval -> model routing -> prompt construction -> inference
+-> tools (if applicable) -> response synthesis -> memory processing. 2.
+Identify why responses feel mechanical. Inspect identity/personality
+prompts, context composition, templates, response post-processing, model
+settings, truncation, and unnecessary orchestration. 3. Keep stable
+identity, personality, user preferences, recent conversation, task
+state, and runtime facts modular. Avoid one giant prompt. 4. Use
+authoritative runtime state for active model, task progress, tools,
+permissions, and execution results. Never ask the LLM to invent these.
+5. Improve follow-up continuity without blindly injecting the entire
+history. 6. Avoid redundant understanding/classifier calls for ordinary
+conversation. 7. Keep direct conversational turns out of planner/task
+flows unless needed. 8. Adapt response form to context: acknowledgment,
+conversation, progress update, final task report, or failure
+explanation. 9. Never claim task success without verified runtime
+evidence.
+
+TESTS Cover greetings, follow-ups, pronouns/references,
+Hindi/English/code-switching, natural respectful address, task
+progress/final reports, honest failure and partial completion,
+direct-path routing, personality consistency across supported models,
+and context truncation. Measure prompt size, inference-call count,
+time-to-first-token, and total latency before/after.
+
+Do not solve personality by adding a huge prompt or hardcoding sample
+replies.
+
+================================================================ 3.
+WORKSTREAM TWO — MEMORY RELIABILITY AND CONTEXTUAL LEARNING
+================================================================
+
+CURRENT PROBLEM Memory infrastructure exists, but durable facts, habits,
+preferences, and decisions are not always retained or recalled.
+Extraction can be slow, and background memory work may be coupled to the
+active conversation provider.
+
+AUDIT THE COMPLETE EXISTING MEMORY PATH Map extraction/classification,
+structured and episodic storage, database schema/migrations,
+embeddings/vector store, search/ranking, recency/relevance, context
+injection, updates/conflicts, provenance, workers/queues/retries,
+diagnostics, and restart recovery.
+
+REQUIREMENTS 1. Strengthen the existing architecture; do not create a
+parallel memory store. 2. Support appropriate categories where the
+current design allows: semantic facts, preferences, procedural habits,
+episodic events/decisions, and short-lived working context. 3. Save
+durable useful information, not every sentence or transient detail. 4.
+Distinguish explicitly: - nothing worth remembering - extraction
+completed - extraction failed - persistence failed - memory saved
+successfully 5. A zero-item extraction must have a clear no-op status,
+not a misleading generic success or failure. 6. Verify actual
+persistence and retrieval in later turns and after restart. 7. Improve
+ranking, recency, deduplication, confidence, conflict handling, and
+relevance only where measured evidence supports changes. 8. Do not
+inject irrelevant memories merely because vector similarity is high. 9.
+Preserve provenance and timestamps. Handle updated facts without
+silently erasing useful history. 10. Give memory extraction its own
+explicit model/policy, bounded timeout, and failure isolation. Switching
+conversation providers must not break it. 11. Avoid expensive extraction
+on trivial turns where safe filtering helps. 12. Background extraction
+must not block the primary response or TTS. 13. Use bounded queues and
+reliable shutdown. 14. Protect private memory from unnecessary logging
+or prompt exposure. 15. Add diagnostics explaining why a memory was or
+was not retrieved.
+
+MEMORY EVALUATION Create repeatable tests/fixtures for durable facts,
+preferences, procedures, casual no-op turns, multi-turn accumulation,
+updates/conflicts, exact and semantic recall, irrelevant-memory
+rejection, restart recall, provider failure, worker timeout/recovery,
+and context injection.
+
+Measure extraction, persistence, and retrieval latency; recall quality;
+false retrievals; and unnecessary extraction calls. Do not commit
+sensitive personal data into fixtures.
+
+================================================================ 4.
+WORKSTREAM THREE — COMPLETE MODULAR HYBRID VOICE
+================================================================
+
+THIS IS THE HIGHEST-PRIORITY WORKSTREAM.
+
+CURRENT PROBLEMS The current STT sometimes misrecognizes speech; Hindi,
+English, and mixed Hindi-English recognition is inconsistent; voice
+interaction feels delayed; TTS is not sufficiently natural or
+responsive; and voice providers must be replaceable without modifying
+protected Core code.
+
+First identify the exact production STT engine, model, configuration,
+and live execution path. Do not infer its identity from a nickname or
+use an unrelated benchmark as proof of production performance.
+
+A. MODULAR PROVIDER ARCHITECTURE
+
+Inspect current code and conventions before designing directories.
+Separate responsibilities for: - STT provider adapters. - TTS provider
+adapters. - VAD/endpointing strategies. - Wake-word integration. - Audio
+input/output device management. - Voice profiles and language
+preferences. - Provider/model registry and selection policy. -
+Streaming, playback, health checks, and telemetry.
+
+Each adapter needs a clear contract, isolated provider implementation,
+configuration/capability metadata, initialization/cleanup, health
+checks, timeouts, error mapping, streaming declaration, tests, and
+documentation.
+
+A conceptual layout (adapt to the existing repository; do not blindly
+copy):
+
+voice/ core/ contracts, registry, routing, pipeline, audio
+stt/providers// tts/providers// vad/providers/ wake_word/providers/
+profiles/
+
+The registry should allow an operator to add, remove, enable, disable,
+select, and test supported voice providers without editing protected
+Core code. A genuinely new protocol may require a new reviewed adapter;
+do not claim arbitrary models are automatically compatible.
+
+Keep STT and TTS configuration separate. Changing TTS must not break
+STT. Do not commit large model weights. Use configurable model paths and
+document installation/licensing requirements.
+
+B. SPEECH-TO-TEXT
+
+Audit the actual production STT engine. Compare viable local
+alternatives on the target hardware using accuracy, latency,
+Hindi/English/code-switching coverage, streaming support, resource
+usage, model size, licensing, and offline behavior. Popularity alone is
+not a selection criterion.
+
+Improve: - Audio normalization, sample rate/channel conversion,
+buffering. - VAD and endpointing coordination. - Language
+detection/hints where reliable. - Mixed Hindi-English decoding and
+normalization. - Partial/interim results if supported. - Stable
+finalization and duplicate suppression. - Confidence-aware handling and
+recovery. - Silence, clipped/noisy audio, and device-disconnect
+behavior.
+
+Do not silently translate between Hindi and English or rewrite technical
+names. Preserve transcript evidence for privacy-safe debugging.
+
+Use repeatable consented or synthetic samples. Measure WER or a suitable
+language-specific metric, latency, resource use, and failure cases. Do
+not claim an accuracy improvement from a few anecdotal utterances.
+
+C. VAD, WAKE WORD, AND TURN MANAGEMENT
+
+Audit microphone capture/buffering, wake-word activation, VAD thresholds
+and hysteresis, speech-start/end detection, silence timeout, echo
+cancellation, noise suppression, speaker feedback, barge-in,
+cancellation, and device loss.
+
+Requirements: - Do not clip the beginning or end of speech. - Avoid long
+waits after the user stops speaking. - Avoid false wake activations and
+TTS self-triggering. - Let the user interrupt VESPER and stop speech
+promptly. - Handle silence, background noise, and device failure
+gracefully. - Measure capture, VAD, STT, and inference separately.
+
+D. TEXT-TO-SPEECH — NATURAL, HUMAN-LIKE HYBRID TTS
+
+TTS quality and responsiveness are core product requirements.
+
+Architecture: 1. Local TTS is the dependable default and must work
+offline. 2. Cloud TTS is optional and configuration-controlled. 3. A
+policy router selects by language, verified capabilities, preferred
+voice, privacy/offline policy, network state, latency, provider health,
+and quality. 4. Cloud timeout/failure/network loss must trigger bounded
+local fallback. 5. Cloud must never be required for basic offline
+speech. 6. Provider/voice changes must not require Core edits when an
+adapter exists. 7. Credentials use the existing secure secret mechanism.
+
+Voice quality: - Natural prosody, rhythm, pacing, pauses, and
+intonation. - Clear Hindi and English pronunciation. - Coherent mixed
+Hindi-English speech, not disconnected chunks. - Stable preferred voice
+identity as far as engines permit. - Good handling of names, technical
+terms, abbreviations, and numbers. - Configurable voice profile and
+speaking rate. - No awkward sentence breaks or robotic emphasis. - Do
+not claim identical voices across providers unless verified.
+
+Streaming/playback: - Stream or synthesize incrementally where
+supported. - Begin playback as soon as a safe complete phrase/sentence
+is available. - Do not wait for the whole response when incremental
+output is possible. - Chunk on sentence/phrase boundaries, not arbitrary
+character counts. - Preserve punctuation, context, and prosody. - Strict
+ordering; no overlapping or duplicate playback. - Immediate
+cancellation/barge-in. - Handle empty/malformed audio, timeouts,
+provider errors, and device loss. - Clean up audio resources/workers. -
+TTS must not block memory persistence or unrelated work.
+
+Compare actual Hindi, English, and mixed-language samples, latency,
+streaming, cost/usage constraints, privacy, availability, and fallback.
+If cloud credentials are unavailable, implement the adapter and mocked
+tests but mark live verification BLOCKED/UNVERIFIED.
+
+E. HYBRID ROUTING AND OFFLINE POLICY
+
+Expose configuration for: - offline-only, local-preferred, and
+cloud-allowed modes - preferred STT provider/model - preferred TTS
+provider/model - preferred voice/profile - language preferences -
+timeouts and fallback policy
+
+Requirements: - Offline-only must not make cloud calls. -
+Local-preferred uses local providers when they meet requirements. -
+Cloud use follows explicit user policy and privacy settings. - Fallback
+is bounded, observable, and auditable. - No duplicate speech or user
+actions after provider failures. - Expose actual provider/model/voice
+selected per turn. - Distinguish unconfigured, disabled, unavailable,
+and failed providers.
+
+F. VOICE METRICS
+
+Measure independently: - wake-word and speech-start detection -
+capture/endpointing - preprocessing - STT initialization/warm-up and
+inference/finalization - first partial transcript where supported -
+context preparation - LLM first token and total generation - first TTS
+audio and total synthesis - playback queue delay and duration -
+end-of-user-speech to first audible response - total turn completion
+
+Separate cold and warm runs. Record hardware, power mode,
+provider/model, audio duration/language, CPU/GPU/VRAM/RAM, run count,
+median and p95 where practical. Optimize the actual production
+bottleneck. Establish realistic latency targets after measuring
+baseline; do not invent targets.
+
+================================================================ 5.
+INTEGRATION ACROSS ALL THREE WORKSTREAMS
+================================================================
+
+-   Conversation receives accurate transcripts and relevant context, not
+    stale or duplicated audio/transcript events.
+-   Memory retrieval must not add unacceptable latency to every turn.
+-   Memory extraction must be independent of TTS playback.
+-   TTS should consume safe streamed response segments when architecture
+    permits.
+-   Barge-in cancels playback and, where appropriate, generation without
+    corrupting conversation state.
+-   Changing TTS must not change STT; changing STT must not change the
+    LLM; changing conversation model must not silently change memory
+    extraction.
+-   All components expose authoritative provider/model/voice and health
+    state.
+-   Correlate each voice turn across capture, transcript, model,
+    synthesis, and playback using a turn/correlation ID.
+-   Attribute errors to the correct subsystem.
+-   Preserve privacy and offline guarantees.
+
+================================================================ 6.
+EXECUTION ORDER — THREE WORKSTREAMS, NOT MANY PHASES
+================================================================
+
+Workstream 1: Conversation and personality - Audit behavior and
+establish latency/prompt baselines. - Fix unnecessary
+orchestration/context assembly. - Improve modular identity/personality
+and natural response behavior. - Add tests and verify across supported
+models.
+
+Workstream 2: Memory reliability - Audit extraction, storage, retrieval,
+ranking, injection, and workers. - Fix correctness and provider
+coupling. - Improve recall quality and latency. - Add repeatable
+evaluation and restart tests.
+
+Workstream 3: Modular hybrid voice - Audit production path and establish
+actual-device baselines. - Design provider contracts/registry consistent
+with existing architecture. - Benchmark and strengthen STT. - Repair
+VAD, wake word, endpointing, echo, and barge-in. - Implement local-first
+TTS and configurable cloud adapters. - Implement streaming, ordered
+playback, fallback, and offline behavior. - Integrate voice with
+conversation and memory. - Run real microphone/speaker tests.
+
+Use small complete implementation slices within each workstream. Explain
+any dependency-driven ordering change. Do not attempt all changes
+simultaneously.
+
+================================================================ 7.
+ACCEPTANCE TESTS
+================================================================
+
+CONVERSATION - Greeting uses a direct path and feels natural. -
+Follow-up retains relevant context. - Respectful address is natural, not
+repetitive. - Task reports reflect verified results. -
+Failure/partial-completion responses are honest and useful. - Hindi,
+English, and mixed-language conversations are tested. - Redundant model
+calls and prompt size are measured.
+
+MEMORY - Durable facts/preferences are extracted appropriately. - Casual
+turns do not create junk memories. - Saved memory is retrievable later
+and after restart. - Updates/conflicts are handled correctly. -
+Irrelevant memories are rejected. - Provider/worker failures do not
+break conversation. - Extraction and retrieval latency are measured.
+
+VOICE - Actual production STT provider is identified. - Hindi, English,
+and mixed Hindi-English are evaluated. - Local STT and local TTS work
+offline. - Cloud TTS is used only when configured and permitted. - Cloud
+TTS failure falls back to local TTS. - Voice providers can be changed
+through configuration/registry. - Chunks play in order without
+overlap. - Speech begins before full response completion when streaming
+permits. - Interruption stops playback promptly. - Wake-word/VAD avoid
+persistent false activations. - Device loss/no-speech recover cleanly. -
+First-audible and end-to-end latency are measured.
+
+Run targeted tests after every slice and the full suite at milestones
+and at completion. Preserve the Phase 1 baseline of 567 passed, 2
+skipped, 0 failed, subject to current verification. Explain skips. Test
+offline-only mode with network access blocked or reliably monitored.
+Never report mocked or unexecuted hardware tests as live passes.
+
+================================================================ 8.
+FIRST ACTION — START PHASE 2 NOW
+================================================================
+
+1.  Inspect git branch/status/commit and uncommitted changes.
+2.  Read Phase 1 completion records and relevant documentation.
+3.  Map production conversation, personality, memory, STT, VAD,
+    wake-word, TTS, playback, and device paths.
+4.  Identify exact active STT/TTS providers, model files, and settings.
+5.  Run targeted baseline tests and voice benchmarks before speculative
+    edits.
+6.  Inspect available logs for dry conversation, memory failures, STT
+    errors, TTS latency, and playback delays.
+7.  Create/update Phase 2 docs under:
+    docs/architecture/production-readiness/phases/phase-2/ Include
+    README/status, subsystem map, prioritized defects, baseline metrics,
+    and acceptance checklist.
+8.  Present findings, identify the highest-priority verified defect, and
+    begin the first safe implementation slice immediately. Do not stop
+    after planning.
+9.  For every slice report root cause, files changed, tests/results,
+    docs updated, remaining risks, and next slice.
+10. Update master README, defect register, and acceptance matrix only
+    when evidence supports the status change.
+
+================================================================ 9.
+DEFINITION OF DONE
+================================================================
+
+Phase 2 is complete only when: - Conversation is coherent, contextual,
+recognizably VESPER, and not a generic chatbot or catchphrase
+generator. - Personality is respectful and uses “Sir” naturally. -
+Memory reliably extracts, persists, updates, and retrieves useful
+context. - STT handles supported Hindi, English, and mixed-language
+cases with measured performance. - Local TTS is dependable and works
+offline. - Optional cloud TTS is modular, configurable,
+policy-controlled, and falls back safely to local TTS. - Streaming,
+playback ordering, interruption, and device recovery work. -
+Provider/model/voice configuration is modular and documented. -
+End-to-end latency and quality are measured on the actual machine. -
+Relevant tests pass and limitations are explicitly reported.
+
+Do not mark Phase 2 complete based only on mocked tests. If hardware,
+credentials, or live services are unavailable, mark those items
+BLOCKED/UNVERIFIED. Do not claim production readiness without evidence.
+
+Begin now: audit the current implementation, then execute the first
+verified improvement. Preserve architecture and make VESPER genuinely
+dependable.

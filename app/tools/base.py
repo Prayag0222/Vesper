@@ -115,6 +115,8 @@ def validate_value(schema: dict, value: Any, path: str = "value") -> None:
     if "enum" in schema and value not in schema["enum"]:
         raise ValueError(f"Argument '{path}' must be one of {schema['enum']}")
     if kind == "string":
+        if not isinstance(value, str):
+            raise ValueError(f"Argument '{path}' expected string, got {type(value).__name__}")
         if len(value) < schema.get("minLength", 0):
             raise ValueError(f"Argument '{path}' length < {schema['minLength']}")
         if len(value) > schema.get("maxLength", math.inf):
@@ -122,11 +124,17 @@ def validate_value(schema: dict, value: Any, path: str = "value") -> None:
         if "pattern" in schema and not re.search(schema["pattern"], value):
             raise ValueError(f"Argument '{path}' does not match its required pattern")
     if kind in {"integer", "number"}:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"Argument '{path}' expected {kind}, got {type(value).__name__}")
+        if kind == "number" and not math.isfinite(value):
+            raise ValueError(f"Argument '{path}' expected finite number, got {type(value).__name__}")
         if value < schema.get("minimum", -math.inf):
             raise ValueError(f"Argument '{path}' < {schema['minimum']}")
         if value > schema.get("maximum", math.inf):
             raise ValueError(f"Argument '{path}' > {schema['maximum']}")
     if kind == "object":
+        if not isinstance(value, dict):
+            raise ValueError(f"Argument '{path}' expected object, got {type(value).__name__}")
         properties = schema.get("properties", {})
         if any(not isinstance(name, str) for name in value):
             raise ValueError(f"Argument '{path}' has a non-string property name")
@@ -144,6 +152,8 @@ def validate_value(schema: dict, value: Any, path: str = "value") -> None:
         if len(value) > schema.get("maxProperties", math.inf):
             raise ValueError(f"Argument '{path}' has too many properties")
     if kind == "array":
+        if not isinstance(value, list):
+            raise ValueError(f"Argument '{path}' expected array, got {type(value).__name__}")
         if len(value) < schema.get("minItems", 0):
             raise ValueError(f"Argument '{path}' has too few items")
         if len(value) > schema.get("maxItems", math.inf):
@@ -381,7 +391,7 @@ class ToolRegistry:
                 selected.sort(key=lambda spec: self._relevance_score(spec, query, fallback),
                               reverse=True)
 
-            ordered = [forced[name] for name in include_set if name in forced] + selected
+            ordered = [forced[name] for name in (include or ()) if name in forced] + selected
             schemas = [spec.schema() for spec in ordered]
             return schemas if limit is None else schemas[:limit]
 

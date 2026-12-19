@@ -1,9 +1,9 @@
-"""Schema v12 -> v13 migration must be additive and preserve memory records.
+"""Schema v12 -> current migration must be additive and preserve memory records.
 
-The v13 change adds the optional ``structured_memory_vectors`` table used for
-semantic structured retrieval. This test builds a database, seeds messages,
-structured memories, evidence, and relations, then rolls it back to a
-version-12 shape (no vectors table, ``user_version = 12``) and re-initializes.
+The vectors-table change adds the optional ``structured_memory_vectors`` table
+used for semantic structured retrieval. This test builds a database, seeds
+messages, structured memories, evidence, and relations, then rolls it back to
+a version-12 shape (no vectors table, ``user_version = 12``) and re-initializes.
 It asserts the upgrade creates the vectors table and leaves every pre-existing
 memory record byte-for-byte intact, with no fabricated embeddings.
 """
@@ -93,7 +93,7 @@ class SchemaV13MigrationTests(unittest.TestCase):
                 connection.execute("PRAGMA user_version").fetchone()[0],
                 SCHEMA_VERSION,
             )
-            self.assertEqual(SCHEMA_VERSION, 13)
+            self.assertEqual(SCHEMA_VERSION, 16)
 
             # The vectors table now exists and is empty (no fabricated vectors).
             self.assertIsNotNone(

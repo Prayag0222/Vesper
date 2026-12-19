@@ -191,12 +191,29 @@ class VesperAssistant:
             return match.group(0).casefold()
         return None
 
+    def _is_trivial_turn(self, user_input: str, understanding) -> bool:
+        """Return True for short conversational turns that should skip extraction.
+
+        Trivial turns are greetings, acknowledgements, and other brief
+        conversational exchanges with no explicit memory instruction, no steps,
+        and no complexity — i.e. ordinary chit-chat that doesn't create durable
+        facts (directive §Workstream 1 §2.6, §2.11).
+        """
+        if understanding.is_memory_instruction:
+            return False
+        if understanding.ambiguous or understanding.is_complex:
+            return False
+        words = len(str(user_input or "").split())
+        return words <= 6
+
     def respond_stream(
         self,
         conversation,
         llm,
         memory_manager,
         user_input,
+        *,
+        cancel_event=None,
     ):
         started_monotonic = time.perf_counter()
         started_at = datetime.now(timezone.utc).isoformat()
@@ -308,15 +325,27 @@ class VesperAssistant:
                 yield response
                 return
             try:
-                stream = llm.generate_stream(
-                    messages,
-                    memory_context=memory_context,
-                    environment_context=environment_context,
-                    task="response",
-                )
+                if cancel_event is not None:
+                    stream = llm.generate_stream(
+                        messages,
+                        memory_context=memory_context,
+                        environment_context=environment_context,
+                        task="response",
+                        cancel_event=cancel_event,
+                    )
+                else:
+                    stream = llm.generate_stream(
+                        messages,
+                        memory_context=memory_context,
+                        environment_context=environment_context,
+                        task="response",
+                    )
             except TypeError as error:
                 # Existing injected/test clients may implement the legacy interface.
-                if not any(name in str(error) for name in ("environment_context", "task")):
+                if not any(
+                    name in str(error)
+                    for name in ("environment_context", "task", "cancel_event")
+                ):
                     raise
                 try:
                     stream = llm.generate_stream(messages, memory_context=memory_context,
@@ -325,11 +354,23 @@ class VesperAssistant:
                     if "environment_context" not in str(legacy_error):
                         raise
                     stream = llm.generate_stream(messages, memory_context=memory_context)
-            for chunk in stream:
-                if chunk:
-                    response_status = "generated"
-                    response_parts.append(chunk)
-                    yield chunk
+            try:
+                for chunk in stream:
+                    if cancel_event is not None and cancel_event.is_set():
+                        response_status = "cancelled"
+                        break
+                    if chunk:
+                        response_status = "generated"
+                        response_parts.append(chunk)
+                        yield chunk
+                if cancel_event is not None and cancel_event.is_set():
+                    response_status = "cancelled"
+            finally:
+                if hasattr(stream, "close"):
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
         except Exception as error:
             response_status = "failed"
             error_type = type(error).__name__
@@ -353,6 +394,8 @@ class VesperAssistant:
                                  TaskStatus.PAUSED, TaskStatus.PARTIALLY_COMPLETED,
                                  TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED}:
                 pass
+            elif response_status == "cancelled":
+                self.orchestration_controller.update_task_status(task, TaskStatus.CANCELLED)
             elif response_status == "generated":
                 self.orchestration_controller.update_task_status(task, TaskStatus.COMPLETED)
             else:
@@ -371,13 +414,19 @@ class VesperAssistant:
                                 service.consume("preference", key, session_id=session_id)
                 except Exception as error:
                     logger.warning(f"One-shot memory consumption failed: {error}")
-            if response:
+            if response and response_status != "cancelled":
                 assistant_reference = conversation.add_assistant_message(response)
-            conversation.process_user_memory(
-                user_input,
-                memory_manager,
-                source_reference=source_reference,
-            )
+            # Directive §Workstream 1 §2.6/§2.11: do not run expensive memory
+            # extraction on trivial conversational turns (greetings, short
+            # acknowledgements). Extraction only runs for substantive turns or
+            # when a memory instruction was explicitly processed (those return
+            # early above, so reaching here means is_memory_instruction is False).
+            if not self._is_trivial_turn(user_input, understanding):
+                conversation.process_user_memory(
+                    user_input,
+                    memory_manager,
+                    source_reference=source_reference,
+                )
             record = getattr(conversation, "record_experience", None)
             if callable(record):
                 try:
@@ -389,6 +438,19 @@ class VesperAssistant:
                     outcome_evidence = None
                     if task_outcome in {"succeeded", "failed", "partially_succeeded"}:
                         outcome_evidence = getattr(task, "metadata", {}).get("experience", {}).get("outcome_evidence")
+                    if (
+                        task_outcome != "unknown"
+                        and (
+                            not isinstance(outcome_evidence, dict)
+                            or not str(outcome_evidence.get("source", "")).strip()
+                            or outcome_evidence.get("verified") is not True
+                        )
+                    ):
+                        # ExperienceStore requires verified outcome_evidence for
+                        # non-unknown outcomes; downgrade unverified turns to
+                        # "unknown" so valid records are persisted without error.
+                        task_outcome = "unknown"
+                        outcome_evidence = None
                     record({
                         "session_id": conversation.session_id,
                         "user_message_id": source_reference,

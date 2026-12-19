@@ -30,6 +30,9 @@ class HumourPreferenceManager:
         self._load()
 
     def _load(self):
+        if self.structured_memory_service is None:
+            logger.info("No structured memory service available, using humour defaults.")
+            return
         memory = self.structured_memory_service.find("preference", "humour_preferences")
         if memory:
             try:

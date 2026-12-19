@@ -500,6 +500,7 @@ def register_browser_tools(registry) -> None:
     # Tabs (read-only observation).
     _add("browser_list_tabs", "List open browser tabs with bounded title and URL metadata.",
          _schema(), browser_list_tabs, "browser", risk="read_only",
+         permissions=("desktop.observe",),
          keywords=["tabs", "windows", "list"])
     _add("browser_new_tab", "Open a new browser tab in the persistent session.",
          _schema(), browser_new_tab, "browser", risk="normal", keywords=["new tab", "tab"])

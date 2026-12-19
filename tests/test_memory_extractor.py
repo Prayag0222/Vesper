@@ -16,7 +16,7 @@ class _StubLLM:
         self.prompts.append(messages[0]["content"])
         return next(self.responses)
 
-    def generate_for_task(self, messages, task):
+    def generate_for_task(self, messages, task, **kwargs):
         self.tasks.append(task)
         return self.generate(messages)
 

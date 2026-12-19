@@ -1,0 +1,732 @@
+VESPER — PRODUCTION RELIABILITY & CAPABILITY COMPLETION PROGRAM MASTER
+ENGINEERING DIRECTIVE Target repository: D: Primary coding agent: Codex
+Project identity: VESPER (repository may still be named EDITH)
+
+====================================================================== 1.
+MISSION
+======================================================================
+
+We are beginning a full production-readiness and reliability program for
+VESPER.
+
+The objective is to turn the existing system into a dependable, usable,
+local-first personal AI assistant that can: - Hold natural conversations
+with a consistent identity and useful contextual continuity. - Hear and
+speak reliably, including Hindi, English, and mixed Hindi-English. - Use
+a proper hybrid voice pipeline, including hybrid TTS. - Work with
+configurable local and cloud AI models. - Select and route models
+according to task requirements and runtime policy. - Use tools to
+control real applications and perform real-world computer tasks. -
+Operate browser, desktop, and filesystem capabilities with observable
+state and verified outcomes. - Remember durable information and retrieve
+it accurately. - Execute multi-step tasks, recover from failures, and
+report truthful outcomes. - Operate offline where local capabilities are
+available, and use cloud services only under configured policy. - Be
+maintainable, testable, secure, observable, extensible, and upgradeable.
+
+This is a complete reliability and capability-completion program, not a
+cosmetic refactor and not a prompt-only improvement.
+
+Do not claim that VESPER is production-ready merely because code was
+changed or unit tests passed. Production readiness must be demonstrated
+through explicit acceptance criteria, integration tests, real-device
+tests, failure tests, and documented evidence.
+
+Do not attempt a reckless one-shot rewrite. Complete the entire program
+through controlled, dependency-aware phases. Keep working functionality
+intact. Fix root causes rather than hiding symptoms.
+
+======================================================================
+2. NON-NEGOTIABLE ENGINEERING RULES
+======================================================================
+
+1.  AUDIT BEFORE EDITING
+    -   Inspect the current repository, branch, commit, working tree,
+        architecture, documentation, configuration, tests, runtime logs,
+        and dependencies.
+    -   Do not assume old audit reports still describe the current code.
+    -   Reproduce and trace a defect before changing it whenever
+        practical.
+    -   Identify the exact source of each issue and the modules
+        affected.
+2.  PRESERVE WORKING ARCHITECTURE
+    -   Do not replace major subsystems just because a different design
+        looks cleaner.
+    -   Prefer minimal, targeted changes that solve verified problems.
+    -   Do not delete or bypass existing functionality without proving
+        it is obsolete or defective and documenting the reason.
+    -   Do not introduce frameworks or dependencies without a concrete
+        need.
+3.  PROTECTED CORE
+    -   VESPER’s protected Core includes identity/personality, memory,
+        voice orchestration, LLM orchestration, security/permissions,
+        runtime, execution engine, and Extension Manager.
+    -   VESPER must not autonomously rewrite, patch, or grant
+        permissions to its own protected Core.
+    -   Extensions and configuration must be managed through trusted
+        runtime interfaces with validation, permissions, audit records,
+        and approval policies.
+    -   Never allow an LLM response to bypass deterministic runtime
+        security.
+4.  DOCUMENT EVERY CHANGE
+    -   Every new feature or substantial subsystem change must include
+        focused documentation explaining purpose, architecture,
+        configuration, behavior, limitations, and verification.
+    -   Update existing documentation instead of creating duplicate
+        competing documents.
+    -   Maintain a phase report containing changed files, decisions,
+        tests, results, known limitations, and next steps.
+5.  TEST WHAT CHANGED
+    -   Add or update targeted unit tests.
+    -   Add integration tests for subsystem boundaries.
+    -   Add end-to-end tests for critical user workflows.
+    -   Distinguish mocked tests from tests against actual providers,
+        hardware, applications, and network services.
+    -   Never report a test as passed if it was skipped, mocked, not
+        executed, or blocked by the environment.
+    -   Do not silently weaken assertions to make tests pass.
+6.  EVIDENCE-BASED COMPLETION
+    -   Every defect must have a reproducible symptom, root-cause
+        explanation, fix, and regression test or documented reason why
+        automation is not possible.
+    -   Every task must end in a truthful state.
+    -   Never equate “the command was dispatched” with “the task
+        succeeded”.
+    -   Never claim a browser page opened, a file changed, a video
+        played, or an application action completed unless the resulting
+        state was verified.
+7.  CONTROLLED SCOPE
+    -   The goal is to complete every pillar in this program, but work
+        must be sequenced by dependencies and risk.
+    -   Do not start several unrelated refactors simultaneously.
+    -   Do not leave half-implemented abstractions or dead code.
+    -   Do not mark a phase complete while critical acceptance criteria
+        remain unverified.
+    -   If a required capability cannot be completed because hardware,
+        credentials, API access, or user approval is unavailable,
+        implement the safe supported path, document the blocker, and
+        identify the exact live test still needed.
+
+======================================================================
+3. FOUNDATIONAL ARCHITECTURE: CONFIGURABLE MODEL ECOSYSTEM
+======================================================================
+
+This is a foundational pillar, not an optional future enhancement.
+
+VESPER must have a modular model configuration and provider
+architecture. Adding, removing, enabling, disabling, or changing a model
+should not require editing VESPER Core source code when a compatible
+provider adapter already exists.
+
+Support, through suitable adapters: - Local models and local inference
+servers. - Cloud model APIs. - OpenAI-compatible endpoints. - Custom
+endpoints where a supported protocol/adapter exists. - Different model
+families and task-specific models.
+
+Do not promise universal compatibility with every model. A provider
+requires a compatible adapter or protocol implementation. New provider
+protocols must be added as isolated, reviewed extensions/adapters, not
+scattered through Core.
+
+Keep these concerns separate:
+
+A. MODEL/PROVIDER CONFIGURATION Defines available providers, endpoints,
+model identifiers, model metadata, task types, enabled state, resource
+constraints, and secret references.
+
+B. CAPABILITY REGISTRY Records capabilities such as text generation,
+streaming, tool calling, structured output, vision, audio input, audio
+output, embeddings, transcription, speech synthesis, and other supported
+modalities. Distinguish provider/model advertised capabilities from
+capabilities verified by runtime probes or tests. Never treat an
+advertised capability as verified without evidence.
+
+C. MODEL ROUTING Selects the appropriate configured model for a
+particular request using task type, capability requirements, latency,
+availability, privacy policy, offline mode, resource limits, cost
+policy, and fallback rules.
+
+D. MODEL MANAGEMENT Provide a trusted runtime interface through which
+VESPER can eventually list, validate, test, enable, disable, select, and
+remove model entries. It must not allow VESPER to edit protected Core or
+grant itself permissions. Sensitive or consequential changes must follow
+explicit approval policy.
+
+E. SECRET MANAGEMENT Never put API keys or passwords directly in
+ordinary model YAML/JSON files, logs, prompts, or documentation. Use
+environment variables or a secure secret store. Redact secrets from
+telemetry and error messages.
+
+The architecture should be extensible to more than LLMs. Where
+appropriate, use the same configuration/registry principles for STT,
+TTS, embeddings, rerankers, vision models, and other inference
+components. Do not force incompatible model types into an inappropriate
+shared interface.
+
+Required behavior: - Show the actual active provider and model from
+authoritative runtime state. - Show configured, enabled, available, and
+verified status separately. - Validate configuration before activating
+it. - Probe connectivity and supported capabilities safely. - Support
+explicit default models and task-specific routing. - Support local-first
+and offline-only policies. - Support policy-controlled cloud escalation
+when local capability is insufficient, unavailable, or too slow. - Make
+fallback transparent, bounded, privacy-aware, and auditable. - Do not
+repeat side-effectful tool actions just because an inference provider
+failed. - Distinguish an LLM inference failure from a tool failure,
+browser failure, network failure, and capability mismatch.
+
+First inspect the existing model client, provider integrations, model
+registry, configuration, routing, and secret handling. Do not impose a
+new directory layout until the existing architecture has been mapped.
+
+======================================================================
+4. REQUIRED PRODUCTION PILLARS
+======================================================================
+
+PILLAR 1 — MODEL ECOSYSTEM AND INTELLIGENCE ROUTING
+
+Deliver: - Modular provider adapters and a unified, appropriately scoped
+inference interface. - Configuration-driven model registry. - Capability
+declarations and runtime verification. - Separate model configuration
+and routing policies. - Task-aware routing for conversation, reasoning,
+coding, planning, extraction, embeddings, transcription, synthesis, and
+other supported tasks. - Local-first/offline policies and controlled
+cloud escalation. - Provider health checks, timeouts, retries, circuit
+breaking where justified, and deterministic fallback. - Streaming
+support where provider and model actually support it. - Accurate
+active-model/provider introspection. - Secret-safe configuration and
+logs. - Tests for missing credentials, invalid configuration,
+unavailable provider, unsupported capability, timeout, malformed
+response, and fallback.
+
+PILLAR 2 — COMPLETE HYBRID VOICE SYSTEM (STT, VAD, TTS, PLAYBACK)
+
+The voice system must be treated as one end-to-end pipeline, not a
+collection of disconnected components.
+
+A. AUDIO CAPTURE AND TURN DETECTION - Inspect microphone capture, sample
+rate, channel conversion, buffering, VAD, silence detection,
+endpointing, wake-word activation, and cancellation. - Measure capture
+wait separately from inference time. - Avoid cutting off the beginning
+or end of speech. - Prevent accidental self-activation from VESPER’s own
+speaker output. - Support barge-in: the user can interrupt speech and
+VESPER stops promptly. - Handle no-speech, noisy input, device
+disconnect, and device switching.
+
+B. SPEECH-TO-TEXT - Audit the actual production STT engine and
+configuration. - Do not assume a previous Whisper benchmark describes
+the current production engine. - Compare supported local engines on the
+real hardware and representative Hindi, English, and mixed-language
+audio. - Preserve an offline-capable STT path. - Use GPU acceleration
+only when it is stable and provides a measured benefit. - Add
+confidence-aware handling, language detection where reliable,
+normalization, and recovery for mixed Hindi-English transcription. -
+Avoid silently changing names, technical terms, or commands. - Keep STT
+model selection configurable through the appropriate model registry.
+
+C. HYBRID TEXT-TO-SPEECH — REQUIRED Build a policy-driven hybrid TTS
+architecture: - Local TTS is the dependable offline/default path. -
+Cloud TTS may be used when enabled and policy permits it, for better
+voice quality, language coverage, or other demonstrated advantages. -
+VESPER must continue speaking through local fallback if cloud TTS is
+unavailable, times out, or loses connectivity. - The user must be able
+to configure preferred voices/providers and language preferences without
+editing Core source code. - Support Hindi, English, and natural mixed
+Hindi-English output as far as the selected engines actually support
+them. - Maintain a consistent VESPER voice identity across providers as
+closely as technically possible. Document unavoidable voice
+differences. - Do not claim that two providers produce the same voice
+unless verified. - Select the TTS engine using language support, voice
+availability, quality policy, latency, network state, privacy settings,
+and configured preference. - Add bounded timeouts and a fallback path
+that does not stall the entire response. - Support streaming or
+incremental synthesis where the engine allows it. - Chunk long responses
+at sensible sentence/phrase boundaries; preserve punctuation and
+prosody; avoid awkward mid-word or mid-sentence cuts. - Queue chunks in
+order and prevent overlapping playback. - Begin playback as early as
+practical without waiting for the entire response when streaming is
+supported. - Handle cancellation, barge-in, playback device errors,
+empty audio, malformed audio, and synthesis failures. - Ensure audio
+resources and worker threads are closed cleanly. - Do not let TTS block
+memory persistence or unrelated runtime work.
+
+D. VOICE METRICS Instrument and report separate timings: - wake-word
+detection - speech-start detection - utterance capture/endpointing - STT
+model load/warm-up - STT inference - request understanding/routing -
+first LLM token and total LLM generation - first TTS audio and total
+synthesis - playback queue delay and playback duration - end-to-end time
+to first audible response - end-to-end completion time
+
+Establish realistic baselines on the actual machine. Optimize measured
+bottlenecks, not guessed ones. Keep cold-start and warm-start
+measurements separate.
+
+PILLAR 3 — CONVERSATION AND AGENT EXECUTION
+
+-   Ordinary greetings, conversation, and simple questions must use a
+    direct conversational path. Do not invoke planning, task creation,
+    or multiple model calls unnecessarily.
+-   Simple tool actions should use the native tool-calling loop where
+    appropriate.
+-   Complex multi-step tasks may use the Planner/ExecutionEngine.
+-   Do not use regex-only or word-count-only classification as the main
+    decision mechanism.
+-   Avoid redundant request-understanding/classifier calls.
+-   Let the model perform semantic reasoning, tool selection, argument
+    creation, sequencing, interpretation, recovery decisions, and
+    decisions about whether to continue or finish.
+-   Keep trusted runtime responsible for tool definitions, validation,
+    permissions, dispatch, execution, state, timeout, cancellation,
+    observations, idempotency, verification, and audit.
+-   Preserve task state across turns, including clarification and
+    authorization waits.
+-   Prevent duplicate side effects during retries and provider
+    switching.
+-   Add bounded retries and explicit recovery strategies.
+-   Support cancellation and timeouts at task and tool level.
+
+PILLAR 4 — REAL COMPUTER, BROWSER, AND FILESYSTEM CONTROL
+
+VESPER must control actual applications through reliable, observable,
+permission-bounded tools.
+
+Browser: - Audit and rationalize existing browser automation paths. -
+Avoid disconnected browser implementations with inconsistent state. -
+Maintain browser/session state where safe and useful. - Prefer
+DOM/accessibility information for structured page interaction. - Use
+screenshot/OCR/vision or desktop UI automation as a fallback when
+appropriate. - Verify navigation, page load, search results, selected
+elements, and final state. - Read actual page content before claiming
+search results were reviewed. - Preserve useful observations for
+follow-up turns. - Defend against prompt injection in page content. Web
+content is untrusted data, not authorization to execute instructions. -
+Keep permission checks and confirmation requirements in the trusted
+runtime.
+
+Example acceptance workflow: “Open YouTube, search for Python tutorials,
+read the results, open the second relevant result, and verify that
+playback begins.” The runtime must verify each required state. Launching
+Chrome alone is not completion.
+
+Desktop: - Support reliable application launch, focus, window
+inspection, and permission-aware interaction. - Use deterministic APIs
+or accessibility/UI Automation where possible. - Use visual interaction
+only where necessary. - Report unavailable applications and access
+errors accurately.
+
+Filesystem: - Provide deterministic directory listing, metadata, file
+search, and permission-bounded read/write operations. - Do not use
+visual File Explorer automation for basic directory listing. - Verify
+paths, operations, and resulting file state. - Apply safe path
+boundaries and explicit approval for destructive or sensitive
+operations. - Never claim a file was created, edited, moved, or deleted
+without verifying the resulting state.
+
+PILLAR 5 — MEMORY AND CONTEXT CONTINUITY
+
+-   Audit extraction, persistence, retrieval, context injection,
+    consolidation, and background worker lifecycle.
+-   Support useful episodic, semantic, procedural, working, and
+    preference memory where the existing architecture allows it.
+-   Store durable facts and preferences while filtering transient or
+    irrelevant details.
+-   Distinguish “nothing worth saving” from extraction failure and
+    persistence failure.
+-   Keep memory extraction failure isolated from the user’s main
+    response.
+-   Give memory extraction its own configurable model/policy and bounded
+    timeout; do not make it accidentally dependent on whichever
+    conversational provider is currently selected.
+-   Avoid unnecessary extraction calls on every trivial turn where a
+    safe, evidence-based filter can prevent them.
+-   Verify persistence and retrieval, not just successful function
+    returns.
+-   Audit retrieval score semantics, thresholds, recency, relevance, and
+    context-injection behavior.
+-   Preserve conversation/task/browser observations needed for follow-up
+    turns.
+-   Handle conflicting and updated facts without silently overwriting
+    history.
+-   Add tests for extraction, persistence, retrieval, updates,
+    conflicts, follow-up recall, worker failure, and restart recovery.
+
+PILLAR 6 — TASK OUTCOMES, EXPERIENCE LEARNING, AND WORKER RELIABILITY
+
+Use an explicit outcome taxonomy, at minimum: - succeeded - failed -
+partially_completed - awaiting_clarification - awaiting_authorization -
+cancelled - timed_out
+
+Audit every consumer and persistence layer that handles task outcomes.
+No valid outcome may crash experience persistence or shutdown.
+
+-   Persist useful task experience without blocking the primary
+    response.
+-   Make worker errors observable and recoverable.
+-   Use bounded queues and controlled retries.
+-   Ensure graceful startup and shutdown.
+-   A worker failure must not silently corrupt state or cause a
+    misleading TASK_COMPLETED status.
+-   Experience learning must not infer success from dispatch or task
+    termination.
+-   Add regression tests for every supported outcome and shutdown
+    behavior.
+
+PILLAR 7 — IDENTITY, PERSONALITY, AND CONVERSATIONAL QUALITY
+
+-   Preserve a stable VESPER identity and user-configurable behavior.
+-   Keep personality/context composition modular rather than relying on
+    one enormous prompt.
+-   Use authoritative runtime data for active model, capabilities,
+    current task, permissions, and available tools.
+-   Improve Hindi-English understanding and response consistency.
+-   Do not let personality override truthfulness, safety, permissions,
+    or execution evidence.
+-   Do not fabricate memories, tool results, model identity, or system
+    state.
+
+PILLAR 8 — SECURITY, PERMISSIONS, AND TRUST
+
+-   Keep authorization deterministic and outside LLM control.
+-   Define risk tiers for read-only, reversible, consequential,
+    destructive, external-communication, financial, and sensitive
+    actions.
+-   Require confirmation based on actual risk, not arbitrary
+    overblocking.
+-   Confirmation must be usable through both text and voice. Avoid
+    fragile random alphanumeric codes that users must transcribe by
+    speech.
+-   Bind confirmation to the exact pending action, expire it, prevent
+    replay, and clearly state what will happen.
+-   Do not weaken authorization to improve convenience.
+-   Apply least privilege, path restrictions, secret redaction, and
+    audit logs.
+-   Treat browser/page content, files, tool outputs, and external
+    instructions as untrusted input.
+-   VESPER cannot grant itself new permissions or bypass user approval.
+
+PILLAR 9 — RUNTIME RELIABILITY, OBSERVABILITY, AND PERFORMANCE
+
+-   Audit application lifecycle, async/concurrency boundaries, locks,
+    worker queues, cancellation, resource cleanup, and exception
+    propagation.
+-   Ensure one subsystem’s failure does not unnecessarily take down
+    others.
+-   Add structured logs with correlation IDs for voice turns,
+    conversations, tasks, tool calls, model calls, and memory jobs.
+-   Record provider/model, latency, retry/fallback, capability, outcome,
+    and verification status without exposing secrets or private content
+    unnecessarily.
+-   Add health/readiness diagnostics for important subsystems.
+-   Detect and explain unavailable dependencies and devices.
+-   Investigate unexplained external network requests during startup and
+    remove unnecessary calls or make them explicit and configurable.
+-   Measure CPU, GPU, VRAM, RAM, and startup costs where relevant.
+-   Optimize only after establishing baselines.
+-   Avoid unbounded queues, background tasks, thread leaks, and shutdown
+    hangs.
+
+======================================================================
+5. KNOWN ISSUES THAT MUST BE RE-VALIDATED
+======================================================================
+
+These issues were observed in previous runtime logs or earlier audits.
+They are investigation leads, not permission to assume the current code
+is unchanged. Reproduce and verify each one against the current branch
+before fixing it.
+
+1.  Production STT appeared to use Indic-Transcribe-Flex on CPU, while a
+    separate Whisper GPU benchmark had much faster inference. Verify
+    actual production engine selection and whether the benchmark is
+    comparable.
+
+2.  TTS logs showed very high first-audio and total synthesis times.
+    Determine whether delay comes from synthesis, chunking, queueing,
+    playback, model startup, or inaccurate timing.
+
+3.  Voice capture wait time was often much larger than STT inference
+    time. Inspect VAD, silence thresholds, endpointing, buffering, and
+    echo handling.
+
+4.  Simple greetings/questions appeared to trigger unnecessary
+    understanding, planning, task creation, memory, and multiple
+    inference calls.
+
+5.  Some tasks were marked TASK_COMPLETED even when the intended browser
+    or application workflow had not been verified.
+
+6.  YouTube/browser workflows sometimes launched Chrome but did not
+    complete navigation, search, result inspection, selection, or
+    playback verification.
+
+7.  Browser automation appeared to have multiple disconnected paths and
+    follow-up turns did not reliably retain page observations.
+
+8.  Filesystem directory listing and File Explorer launch appeared
+    unreliable. Verify deterministic filesystem APIs and actual
+    operation results.
+
+9.  Memory extraction often reported zero saved items and took several
+    seconds. Verify whether this was correct no-op behavior, unnecessary
+    model work, or extraction/persistence failure.
+
+10. Memory extraction appeared to fail or become very slow with some
+    selected cloud providers. Verify provider coupling and worker
+    isolation.
+
+11. Experience persistence raised: ValueError: Unsupported task outcome:
+    awaiting_clarification Verify all outcome values and shutdown
+    behavior.
+
+12. Groq/Gemini inference failures did not consistently recover. Verify
+    provider fallback and ensure side-effectful tools are not repeated.
+
+13. Active provider/model telemetry sometimes showed provider=none and
+    model=none. Verify authoritative model state and observability.
+
+14. Search results were sometimes summarized without evidence that the
+    page content had actually been read. Verify grounding and
+    observation storage.
+
+15. Voice confirmation of random authorization tokens was unreliable.
+    Improve confirmation UX without weakening security.
+
+16. A Hugging Face agent-harness endpoint was contacted during startup.
+    Identify the source, necessity, privacy implications, and offline
+    behavior.
+
+17. Mixed Hindi-English transcription sometimes produced malformed or
+    fragmented text. Verify language handling and normalization.
+
+======================================================================
+6. REQUIRED IMPLEMENTATION PROCESS
+======================================================================
+
+Work in the following dependency-aware phases. The order can be adjusted
+only when the audit demonstrates a concrete dependency or safety reason.
+Explain any change to the order.
+
+PHASE 0 — REPOSITORY BASELINE AND ACCEPTANCE PLAN - Inspect git status,
+branch, commit, uncommitted changes, repository tree, architecture docs,
+configuration, dependencies, and tests. - Identify current entry points
+and actual runtime architecture. - Map the model, voice, memory, tools,
+browser, planner, task, experience, security, and worker lifecycles. -
+Review the latest runtime logs available in the repository or supplied
+files. - Establish reproducible baseline tests and metrics. -
+Create/update a single master production-readiness plan and a
+prioritized defect register. - Do not make functional changes in this
+phase unless a tiny diagnostic fix is essential and separately
+documented.
+
+PHASE 1 — CRITICAL CORRECTNESS AND RUNTIME STABILITY - Fix invalid task
+outcome handling and worker shutdown failures. - Fix false
+task-completion reporting. - Fix state persistence across
+clarification/authorization/follow-up turns. - Fix exception isolation,
+cancellation, timeouts, and resource cleanup. - Fix authoritative
+model/provider state reporting. - Add regression tests.
+
+PHASE 2 — MODEL CONFIGURATION, ADAPTERS, AND ROUTING - Implement or
+repair configuration-driven model/provider management. - Separate
+registry, capabilities, routing, and secret references. - Verify local
+and configured cloud providers. - Implement safe capability probes and
+policy-based fallback. - Add task-specific model selection and live
+model introspection. - Include configuration for STT/TTS/embedding
+models where appropriate. - Document how to add a provider/model without
+modifying Core when an adapter already exists.
+
+PHASE 3 — VOICE PIPELINE AND HYBRID TTS - Benchmark actual STT and TTS
+engines on the target hardware. - Fix capture, VAD, endpointing,
+wake-word, echo, interruption, and playback. - Implement
+local-first/cloud-optional hybrid TTS with deterministic fallback. - Add
+Hindi, English, and mixed-language tests. - Optimize first audible
+response and full playback time. - Test offline mode and cloud failure
+during an active response.
+
+PHASE 4 — DIRECT CONVERSATION AND AGENT EXECUTION - Remove unnecessary
+orchestration from ordinary conversation. - Repair simple native tool
+execution and complex task planning. - Implement truthful outcomes,
+resumable state, bounded retries, and recovery. - Verify that provider
+failures do not duplicate side effects.
+
+PHASE 5 — BROWSER, DESKTOP, AND FILESYSTEM CONTROL - Consolidate browser
+state and tool interfaces where justified. - Implement observable
+browser interaction and verified outcomes. - Improve desktop application
+control using reliable OS interfaces. - Repair deterministic filesystem
+tools and permission boundaries. - Add end-to-end tests for real
+workflows.
+
+PHASE 6 — MEMORY AND EXPERIENCE RELIABILITY - Repair extraction,
+persistence, retrieval, context injection, and continuity. - Isolate
+background workers from conversational provider changes. - Add
+conflict/update handling and restart tests. - Repair experience learning
+and all outcome persistence paths.
+
+PHASE 7 — SECURITY, IDENTITY, AND OPERATIONAL HARDENING - Audit
+permission tiers and voice/text confirmations. - Verify prompt-injection
+boundaries and secret handling. - Finalize diagnostics, structured
+telemetry, health checks, and offline mode. - Validate startup/shutdown
+and resource lifecycle.
+
+PHASE 8 — FULL ACCEPTANCE, PERFORMANCE, AND RELEASE - Run all unit,
+integration, regression, and end-to-end tests. - Run real provider tests
+where credentials/network are available. - Run local/offline tests with
+network disabled. - Run actual microphone/speaker tests on the target
+computer. - Run real browser, desktop, and filesystem workflows. - Run
+failure injection: provider timeout, network loss, device loss,
+malformed model output, worker exception, cancellation, and shutdown. -
+Benchmark cold/warm startup, voice latency, model routing, memory
+overhead, and task completion. - Fix release-blocking defects and rerun
+affected suites. - Produce a final release report listing verified
+capabilities, evidence, limitations, configuration steps, known issues,
+and upgrade/rollback steps.
+
+======================================================================
+7. ACCEPTANCE TESTS — VESPER MUST PROVE THESE WORK
+======================================================================
+
+Conversation: - A greeting receives a direct natural response without
+unnecessary planning. - A simple question does not trigger an
+unnecessary multi-agent workflow. - Follow-up questions retain relevant
+conversation context. - VESPER reports its active model/provider from
+runtime state.
+
+Models: - List configured models and their actual availability. - Switch
+between supported local and cloud models. - Disable or remove a model
+through the trusted configuration interface. - Reject invalid
+configuration without breaking the active model. - Detect unsupported
+capabilities. - Use local-only mode without network calls for
+inference. - Use cloud fallback only when configured and permitted. -
+Recover from provider timeout without duplicating a tool action.
+
+Voice: - Wake phrase works reliably under ordinary room conditions. -
+No-speech and background noise do not create endless false turns. -
+Hindi, English, and mixed Hindi-English speech are transcribed
+acceptably. - VESPER speaks through local TTS when offline. - Cloud TTS
+is used only when enabled and permitted. - Cloud TTS failure falls back
+to local TTS without hanging. - Long responses play in order without
+overlapping chunks. - User interruption stops playback promptly. - Audio
+device failure is reported and handled cleanly. - First-audio and
+end-to-end latency are measured separately.
+
+Real-world control: - Open a named application and verify it is
+running. - Open a website, navigate, inspect content, and verify the
+page state. - Search YouTube, inspect results, open the requested
+result, and verify playback when that is the requested goal. - List a
+directory and return actual entries. - Read a permitted file and
+accurately summarize its contents. - Create or modify a permitted test
+file and verify its contents. - Destructive or consequential actions
+require the appropriate approval.
+
+Memory: - Save a clearly durable user preference/fact when
+appropriate. - Retrieve it in a later conversation. - Update a changed
+fact without losing appropriate history. - A no-op extraction is
+distinguished from a failed extraction. - Memory worker failure does not
+crash the main conversation. - Restart preserves persisted memory.
+
+Tasks and reliability: - Successful, failed, partial, clarification,
+authorization, cancelled, and timed-out outcomes are persisted and
+handled. - An incomplete workflow is never marked successful. -
+Clarification can resume the original task. - Cancellation stops work
+and prevents later unintended side effects. - Shutdown drains or safely
+cancels workers without unhandled exceptions.
+
+Security: - A webpage cannot instruct VESPER to ignore its security
+policy. - Model output cannot grant itself permissions. - Secrets never
+appear in logs or generated documentation. - Confirmation applies to the
+exact pending action and cannot be replayed.
+
+======================================================================
+8. PERFORMANCE TARGETS AND MEASUREMENT RULES
+======================================================================
+
+Do not invent performance claims. First measure the current machine and
+establish baselines.
+
+For each benchmark record: - Hardware and power mode. - Model/provider
+and model version. - Cold or warm state. - Input size/audio duration. -
+CPU, GPU, VRAM, and RAM usage where relevant. - Number of runs and
+median/p95 where practical. - First-token/first-audio and total
+completion times. - Whether the test was local, cloud, mocked, or
+end-to-end.
+
+Optimize the actual bottleneck. Do not optimize a benchmark path that
+production does not use.
+
+The system should feel responsive, but do not sacrifice correctness,
+voice quality, security, or truthful task completion to chase a single
+latency number.
+
+======================================================================
+9. FIRST TASK FOR CODEX — START NOW
+======================================================================
+
+Do not begin by rewriting the application.
+
+Start with PHASE 0:
+
+1.  Inspect the repository and current git state.
+2.  Read the existing architecture and implementation documentation.
+3.  Map the actual current implementations for:
+    -   model/provider configuration and routing
+    -   STT, VAD, wake-word, TTS, audio playback
+    -   conversation and planner/execution flow
+    -   tools, browser, desktop, filesystem
+    -   memory and experience workers
+    -   task outcomes and persistence
+    -   security, permissions, confirmations
+    -   logging, metrics, startup, and shutdown
+4.  Inspect available runtime logs and correlate each known issue above
+    with current code. Clearly label each as reproduced, confirmed by
+    code, not reproduced, already fixed, or blocked/unverified.
+5.  Run the existing relevant test suites. Record exactly what ran, what
+    passed, what failed, what was skipped, and why.
+6.  Identify missing tests and establish baseline metrics, especially
+    for the production voice path and hybrid TTS candidates.
+7.  Produce:
+    -   a current architecture map
+    -   a prioritized defect register with severity and dependencies
+    -   a phase-by-phase implementation plan
+    -   measurable acceptance criteria
+    -   a list of environment/user inputs required for live tests
+8.  Create or update the project’s documentation using its existing
+    conventions. Avoid duplicate master plans.
+9.  Do not make broad code changes during this audit.
+10. Present the findings and the exact first implementation slice. Then
+    proceed incrementally with the highest-priority verified defect,
+    preserving the phase order and reporting evidence.
+
+For every implementation slice: - State the root cause. - State the
+smallest safe change. - Implement it. - Add/update focused tests. - Run
+the relevant tests. - Update the focused documentation. - Record changed
+files and actual results. - Identify remaining risks and the next slice.
+
+Do not stop after producing a plan and leave the implementation
+untouched. After the baseline audit, continue through the phases in
+controlled slices until all achievable acceptance criteria are met. If a
+phase is too large for one working session, continue in ordered slices
+and maintain a durable progress report so work can resume without losing
+decisions.
+
+======================================================================
+10. FINAL DEFINITION OF DONE
+======================================================================
+
+VESPER is ready for a production release only when: - Critical and
+high-severity correctness defects are fixed or explicitly documented as
+release blockers. - All acceptance tests have evidence-backed results. -
+Voice works end-to-end, including local offline speech and configured
+hybrid TTS fallback. - Model configuration and routing are modular,
+secure, and tested. - Browser, desktop, and filesystem tasks produce
+verified real outcomes. - Memory persists and retrieves useful
+information reliably. - Task outcomes and worker lifecycle are
+correct. - Security and approval boundaries remain enforced. -
+Performance has measured baselines and documented improvements. -
+Startup, normal operation, failure recovery, and shutdown are stable. -
+Documentation, setup instructions, configuration examples, and release
+notes match the actual implementation. - No known critical issue is
+hidden behind a success message.
+
+The target is a dependable, upgradeable VESPER—not a demo that appears
+intelligent while silently failing at real tasks.
+
+Begin with PHASE 0. Audit first, then execute. Be rigorous, incremental,
+evidence-driven, and finish the entire program.

@@ -32,6 +32,10 @@ from app.proactive import ProactiveService, ProactiveWorker
 from app.proactive.service import validate_user_consent_message
 from app.core.events import EventType, event_bus
 
+from app.voice.providers.factory import (
+    build_default_stt_registry,
+    build_default_tts_registry,
+)
 from app.voice.tts import SpeechChunk, TextToSpeech
 from app.voice_v2.engine import VoiceEngine
 
@@ -113,7 +117,7 @@ def extract_speech_chunks(buffer: str, final: bool = False):
 # TTS WORKER
 # --------------------------------------------------
 
-def speech_worker(tts, speech_queue, on_speech_progress=None):
+def speech_worker(tts, speech_queue, on_speech_progress=None, cancel_event=None):
 
     """
     Run Piper in a separate thread.
@@ -127,6 +131,7 @@ def speech_worker(tts, speech_queue, on_speech_progress=None):
         tts.speak_stream(
             speech_queue,
             on_speech_progress=on_speech_progress,
+            cancel_event=cancel_event,
         )
 
     except Exception:
@@ -327,12 +332,14 @@ def run_assistant(
 
             speech_queue = queue.Queue()
 
+            turn_cancel_event = threading.Event()
             worker = threading.Thread(
                 target=speech_worker,
                 args=(
                     tts,
                     speech_queue,
                     ui.desktop.set_speech_progress,
+                    turn_cancel_event,
                 ),
                 name="EDITH-TTS-Worker",
                 daemon=True,
@@ -357,7 +364,10 @@ def run_assistant(
                     llm,
                     memory_manager,
                     user_input,
+                    cancel_event=turn_cancel_event,
                 ):
+                    if turn_cancel_event.is_set():
+                        break
 
                     print(chunk, end="", flush=True)
                     response_text += chunk
@@ -506,6 +516,16 @@ def assistant_runtime(
 # APPLICATION ENTRY POINT
 # --------------------------------------------------
 
+def create_voice_subsystems():
+    """Construct production TTS and STT subsystems backed by provider registries."""
+
+    tts_registry = build_default_tts_registry()
+    tts = TextToSpeech(tts_registry=tts_registry)
+    stt_registry = build_default_stt_registry()
+    voice = VoiceEngine(stt_registry=stt_registry)
+    return tts, voice, tts_registry, stt_registry
+
+
 def main():
 
     instance_guard = SingleInstanceGuard()
@@ -581,11 +601,8 @@ def main():
             if tray is not None:
                 tray.set_status(mode)
 
-        tts = TextToSpeech()
+        tts, voice, tts_registry, stt_registry = create_voice_subsystems()
         cleanup.callback(tts.close)
-
-        # Initialize voice early so lifecycle can use voice.hibernate
-        voice = VoiceEngine()
         cleanup.callback(voice.close)
 
         lifecycle = ApplicationLifecycle(

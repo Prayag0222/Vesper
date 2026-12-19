@@ -136,7 +136,7 @@ class ExperienceEngineTests(unittest.TestCase):
         class Understanding:
             def understand(self, *_args):
                 from app.environment.request_understanding import RequestUnderstanding
-                return RequestUnderstanding("open test", "open test", steps=("open",))
+                return RequestUnderstanding("open test", "open test", steps=("open",), is_complex=True)
 
         class Engine:
             def handle_confirmation(self, _text):
@@ -200,7 +200,7 @@ class ExperienceEngineTests(unittest.TestCase):
             "duration_ms": 1,
             "response_status": "generated",
         }
-        for outcome in ("succeeded", "failed", "partially_succeeded"):
+        for outcome in ("succeeded", "failed", "partially_completed"):
             with self.subTest(outcome=outcome):
                 trace_id = store.record(
                     **common,

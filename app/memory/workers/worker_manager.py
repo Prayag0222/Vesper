@@ -357,7 +357,13 @@ class BackgroundMemoryWorker:
         if self.maintenance_thread is not None:
             self.maintenance_thread.join(timeout)
 
-        self.experience_worker.close(timeout)
+        try:
+            self.experience_worker.close(timeout)
+        except Exception as exc:
+            logger.error(
+                "Experience worker closed with historical error (non-fatal): %s",
+                exc,
+            )
 
         if self.persistence_thread.is_alive():
             raise TimeoutError(

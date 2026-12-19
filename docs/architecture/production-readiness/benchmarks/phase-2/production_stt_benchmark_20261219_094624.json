@@ -1,0 +1,62 @@
+{
+  "benchmark": "Production STT (Indic-Transcribe-Flex OpenVINO INT8, CPU)",
+  "engine": "app.voice_v2.recognition.stt_engine.SpeechToTextEngine",
+  "model": "indic-transcribe-flex-openvino-int8",
+  "device": "cpu",
+  "samples": [
+    {
+      "file": "english.wav",
+      "language_hint": "en",
+      "duration_s": 10.688,
+      "cold_run_s": 2.8516,
+      "warm_summary": {
+        "runs": 6,
+        "mean_s": 2.1771,
+        "median_s": 2.1836,
+        "min_s": 2.1503,
+        "p90_s": 2.1974,
+        "max_s": 2.1974
+      },
+      "warm_rtf_median": 0.2043,
+      "recognized_text": "Above them Balu and Mowgli looked up It was the monkeys hawling and shrinking The monkey always made a lot of noise We heard you they shattered",
+      "detected_language": "en",
+      "errors": []
+    },
+    {
+      "file": "hindi.wav",
+      "language_hint": "hi",
+      "duration_s": 18.9013,
+      "cold_run_s": 2.6462,
+      "warm_summary": {
+        "runs": 6,
+        "mean_s": 2.4124,
+        "median_s": 2.4274,
+        "min_s": 2.3764,
+        "p90_s": 2.4332,
+        "max_s": 2.4332
+      },
+      "warm_rtf_median": 0.1284,
+      "recognized_text": "Birbal 1 बहादुर व्यक्ति था उसने कहा तुम्हारा जो राजा है वो पूरा चाँद के जैसा है और Akbar जो है वो आधे चाँद जैसा है Persia के लोग बहुत खुश थे इस जवाब से",
+      "detected_language": "hi",
+      "errors": []
+    },
+    {
+      "file": "hinglish.wav",
+      "language_hint": "hi",
+      "duration_s": 19.6267,
+      "cold_run_s": 4.1399,
+      "warm_summary": {
+        "runs": 6,
+        "mean_s": 4.4264,
+        "median_s": 4.3831,
+        "min_s": 3.958,
+        "p90_s": 4.9382,
+        "max_s": 4.9382
+      },
+      "warm_rtf_median": 0.2233,
+      "recognized_text": "हाँ मुझे लगता है कि भाई देखो ऐसा है कि जो Edith है वो कई बार अपने systematic routine में अपना काम करता है but sometimes it happens like that Edith जो है वो अपने routine से भटक जाता है और Edith का जो system and silence wire detector है वो कभी कभी काम नहीं करता है and wakeword also works sometimes.",
+      "detected_language": "hi",
+      "errors": []
+    }
+  ]
+}

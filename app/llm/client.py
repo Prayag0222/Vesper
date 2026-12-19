@@ -8,6 +8,7 @@ import urllib.error
 import urllib.request
 from dataclasses import replace
 from contextlib import contextmanager
+from typing import Optional
 
 from app.core.config import settings
 from app.core.personality.manager import PersonalityManager
@@ -211,10 +212,12 @@ No memory context was provided for this request.
 Do not claim to have retrieved memories or invent past conversations.
 """
 
-        # Get structured_memory from memory_service for humour preferences
+        # Get structured_memory from memory_service for humour preferences.
+        # memory_service may not be set on every instance (e.g. tests using
+        # __new__); degrade gracefully instead of raising AttributeError.
         structured_memory = (
-            self.memory_service.structured_memory
-            if self.memory_service
+            getattr(self.memory_service, "structured_memory", None)
+            if getattr(self, "memory_service", None) is not None
             else None
         )
         personality = PersonalityManager(structured_memory_service=structured_memory)
@@ -249,6 +252,9 @@ SELF-DESCRIPTION
         task: str = "response",
         environment_context: str = "",
         response_format: dict | str | None = None,
+        explicit_model: Optional[str] = None,
+        timeout_seconds: Optional[int] = None,
+        cancel_event: Optional[threading.Event] = None,
     ):
         previous_task = getattr(self._request_local, "task", "response")
         previous_state = getattr(self._request_local, "state", None)
@@ -268,15 +274,27 @@ SELF-DESCRIPTION
         first_token_ms = None
         try:
             with self.request_lock:
-                for chunk in self._generate_stream(
+                inner_stream = self._generate_stream(
                     messages,
                     memory_context,
                     environment_context,
                     response_format=response_format,
-                ):
-                    if chunk and first_token_ms is None:
-                        first_token_ms = request_state.get("first_token_ms")
-                    yield chunk
+                    explicit_model=explicit_model,
+                    timeout_seconds=timeout_seconds,
+                )
+                try:
+                    for chunk in inner_stream:
+                        if cancel_event is not None and cancel_event.is_set():
+                            break
+                        if chunk and first_token_ms is None:
+                            first_token_ms = request_state.get("first_token_ms")
+                        yield chunk
+                finally:
+                    if hasattr(inner_stream, "close"):
+                        try:
+                            inner_stream.close()
+                        except Exception:
+                            pass
         finally:
             if task == "response":
                 first_token_label = (
@@ -308,6 +326,9 @@ SELF-DESCRIPTION
         memory_context: str = "",
         environment_context: str = "",
         response_format: dict | str | None = None,
+        explicit_model: Optional[str] = None,
+        timeout_seconds: Optional[int] = None,
+        cancel_event: Optional[threading.Event] = None,
     ):
         """
         Generate an AI response incrementally.
@@ -442,10 +463,18 @@ SELF-DESCRIPTION
         # The active model decides where this request goes. There is no
         # automatic fallback: if the active provider fails, VESPER reports
         # the failure and waits for an explicit user decision.
+        # explicit_model (memory extraction policy) overrides the active model
+        # and forces Ollama routing so extraction never follows a conversation
+        # provider switch or lands on an online provider (directive §2.10).
         # ----------------------------------------------------------
         active = model_manager.state.active
         active_provider = active.provider if active else "ollama"
-        active_model = active.model if active else self.model
+        if explicit_model:
+            # Extraction policy: force Ollama on the dedicated extraction model.
+            active_provider = "ollama"
+            active_model = explicit_model
+        else:
+            active_model = active.model if active else self.model
 
         if request_state is not None:
             request_state["model"] = active_model
@@ -558,7 +587,10 @@ SELF-DESCRIPTION
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
-                with urllib.request.urlopen(request, timeout=120) as response:
+                with urllib.request.urlopen(
+                    request,
+                    timeout=timeout_seconds if timeout_seconds is not None else 120,
+                ) as response:
                     for line in response:
                         if not line.strip():
                             continue
@@ -713,6 +745,8 @@ SELF-DESCRIPTION
         *,
         environment_context: str = "",
         response_format: dict | str | None = None,
+        explicit_model: Optional[str] = None,
+        timeout_seconds: Optional[int] = None,
     ) -> str:
         return "".join(
             self.generate_stream(
@@ -721,6 +755,8 @@ SELF-DESCRIPTION
                 task=task,
                 environment_context=environment_context,
                 response_format=response_format,
+                explicit_model=explicit_model,
+                timeout_seconds=timeout_seconds,
             )
         ).strip()
 
