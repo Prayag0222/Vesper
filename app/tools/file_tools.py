@@ -9,6 +9,7 @@ import shutil
 import tempfile
 import threading
 
+from app.tools.base import ToolSpec
 from app.tools.filesystem.file_operations import (
     read_clipboard, normalize_drive_path, get_desktop_path, _get_shell_folder,
     _safe_user_roots, list_folder, search_files, read_file, write_file,
@@ -18,7 +19,7 @@ from app.tools.filesystem.editing import (
     replace_text, insert_text_at_line, insert_text_at_offset, replace_text_range,
 )
 from app.tools.filesystem.copy_move import (
-    copy_file, copy_directory, move_directory, move_file,
+    copy_file, copy_directory, move_directory, move_file, rename_file,
     _sha256_and_size, _copy_destination_path, _directory_inventory,
     _directory_trees_match, _directory_move_same_volume,
 )
@@ -49,3 +50,48 @@ from app.tools.filesystem.atomic_operations import (
     atomic_replace_locked as _atomic_replace_locked,
     atomic_write as _atomic_write,
 )
+
+
+def register_tools(target_registry) -> None:
+    if target_registry.get("rename_file") is None:
+        target_registry.register(ToolSpec(
+            name="rename_file",
+            description="Rename a file in place (or to an authorized target) with safety verification.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "source": {"type": "string"},
+                    "new_name": {"type": "string"},
+                    "overwrite": {"type": "boolean", "default": False},
+                },
+                "required": ["source", "new_name"],
+                "additionalProperties": False,
+            },
+            handler=lambda source, new_name, overwrite=False, confirmed=False: rename_file(
+                source=source, new_name=new_name, overwrite=overwrite, confirmed=confirmed
+            ),
+            domain="filesystem",
+            risk="normal",
+            keywords=["rename", "file", "rename file"],
+        ))
+    if target_registry.get("move_file") is None:
+        target_registry.register(ToolSpec(
+            name="move_file",
+            description="Move a file to a destination path or directory with verification.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "source": {"type": "string"},
+                    "destination": {"type": "string"},
+                    "overwrite": {"type": "boolean", "default": False},
+                },
+                "required": ["source", "destination"],
+                "additionalProperties": False,
+            },
+            handler=lambda source, destination, overwrite=False, confirmed=False: move_file(
+                source=source, destination=destination, overwrite=overwrite, confirmed=confirmed
+            ),
+            domain="filesystem",
+            risk="normal",
+            keywords=["move", "file", "move file"],
+        ))

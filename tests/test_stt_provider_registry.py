@@ -4,6 +4,8 @@ import sys
 import unittest
 from unittest.mock import Mock
 
+import numpy as np
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
@@ -140,6 +142,50 @@ class IndicTranscribeProviderTests(unittest.TestCase):
         self.assertEqual(health["provider"], "indic-transcribe-flex")
         self.assertTrue(health["available"])
         self.assertTrue(health["offline"])
+
+
+class OnlineSTTProviderTests(unittest.TestCase):
+    def test_blocks_cloud_in_offline_only_mode(self):
+        from unittest.mock import patch
+        from app.voice.providers.adapters import OnlineSTTProvider
+
+        provider = OnlineSTTProvider(
+            base_url="https://api.groq.com/openai/v1",
+            api_key="gsk_test",
+        )
+        with patch("app.voice.providers.adapters.settings") as mock_settings:
+            mock_settings.VOICE_ROUTING_MODE = "offline-only"
+            mock_settings.HYBRID_STT_ONLINE_ENABLED = True
+            self.assertFalse(provider.is_available())
+            with self.assertRaises(RuntimeError):
+                provider.transcribe(np.zeros(1600, dtype=np.float32))
+
+    def test_transcribes_in_memory_wav_via_httpx(self):
+        from unittest.mock import patch
+        from app.voice.providers.adapters import OnlineSTTProvider
+
+        provider = OnlineSTTProvider(
+            base_url="https://api.groq.com/openai/v1",
+            api_key="gsk_test",
+            model="whisper-large-v3-turbo",
+        )
+        fake_resp = Mock()
+        fake_resp.json.return_value = {"text": "hello vesper", "language": "en"}
+        fake_resp.raise_for_status.return_value = None
+
+        with patch("app.voice.providers.adapters.settings") as mock_settings, patch(
+            "httpx.post", return_value=fake_resp
+        ) as mock_post:
+            mock_settings.VOICE_ROUTING_MODE = "cloud-allowed"
+            mock_settings.HYBRID_STT_ONLINE_ENABLED = True
+            mock_settings.ONLINE_STT_TIMEOUT_SECONDS = 6
+            self.assertTrue(provider.is_available())
+            res = provider.transcribe(np.zeros(1600, dtype=np.float32), language="en")
+
+        self.assertEqual(res["text"], "hello vesper")
+        self.assertEqual(res["device"], "cloud")
+        self.assertEqual(res["model"], "whisper-large-v3-turbo")
+        mock_post.assert_called_once()
 
 
 if __name__ == "__main__":

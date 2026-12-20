@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -114,3 +115,98 @@ def run_command(command: str, arguments=None, relative_cwd: str = ".",
         except OSError:
             pass
         return {"ok": False, "error": f"Command execution failed ({type(exc).__name__})"}
+
+
+def codeact_python(
+    code: str,
+    relative_cwd: str = ".",
+    timeout_seconds: int = 10,
+    *,
+    cancellation_event=None,
+):
+    """Execute bounded Python code in isolated mode (``python -I``) inside workspace."""
+
+    source = str(code or "")
+    if not source.strip() or len(source) > 16000:
+        return {"ok": False, "error": "Python code must be non-empty and at most 16000 chars"}
+
+    root = _root() or Path(os.getcwd()).resolve()
+    try:
+        cwd = (root / str(relative_cwd or ".")).resolve()
+        if not cwd.is_relative_to(root) or not cwd.is_dir():
+            return {"ok": False, "error": "Working directory must be inside the workspace"}
+    except (OSError, ValueError):
+        return {"ok": False, "error": "Invalid working directory"}
+
+    try:
+        timeout_seconds = max(1, min(int(timeout_seconds), 30))
+    except (ValueError, TypeError):
+        timeout_seconds = 10
+
+    env_keys = ("PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "PATHEXT")
+    safe_env = {key: os.environ[key] for key in env_keys if key in os.environ}
+
+    try:
+        process = subprocess.Popen(
+            [sys.executable, "-I", "-c", source],
+            cwd=str(cwd),
+            env=safe_env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            shell=False,
+            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+        )
+    except OSError as exc:
+        return {"ok": False, "error": f"CodeAct Python could not start ({type(exc).__name__})"}
+
+    stdout_tail, stderr_tail = bytearray(), bytearray()
+    readers = [
+        threading.Thread(target=_drain, args=(process.stdout, stdout_tail), daemon=True),
+        threading.Thread(target=_drain, args=(process.stderr, stderr_tail), daemon=True),
+    ]
+    for reader in readers:
+        reader.start()
+
+    def finish():
+        for reader in readers:
+            reader.join(timeout=1)
+        return (
+            stdout_tail.decode("utf-8", errors="replace")[-12000:],
+            stderr_tail.decode("utf-8", errors="replace")[-12000:],
+        )
+
+    deadline = time.monotonic() + timeout_seconds
+    try:
+        while process.poll() is None:
+            if cancellation_event and cancellation_event.is_set():
+                process.kill()
+                process.wait(timeout=2)
+                finish()
+                return {"ok": False, "status": "cancelled", "error": "CodeAct execution cancelled"}
+            if time.monotonic() >= deadline:
+                process.kill()
+                process.wait(timeout=2)
+                out, err = finish()
+                return {
+                    "ok": False,
+                    "status": "timeout",
+                    "stdout": out,
+                    "stderr": err,
+                    "error": "CodeAct execution timed out",
+                }
+            time.sleep(0.03)
+        out, err = finish()
+        return {
+            "ok": process.returncode == 0,
+            "return_code": process.returncode,
+            "stdout": out,
+            "stderr": err,
+            "workspace": str(cwd.relative_to(root)),
+        }
+    except Exception as exc:
+        try:
+            process.kill()
+        except OSError:
+            pass
+        return {"ok": False, "error": f"CodeAct execution failed ({type(exc).__name__})"}

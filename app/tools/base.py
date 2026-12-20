@@ -16,7 +16,7 @@ TOOL_DOMAINS = frozenset({
     "system", "processes", "applications", "filesystem", "terminal",
     "desktop", "browser", "development", "network", "packages",
     "integrations", "media", "writing", "general", "test", "permissions",
-    "files", "screen", "mcp",
+    "files", "screen", "mcp", "sandbox",
 })
 MAX_TOOL_PAYLOAD_BYTES = 1_048_576
 MAX_TOOL_TIMEOUT_SECONDS = 300.0
@@ -25,15 +25,15 @@ DEFAULT_SCHEMA_LIMIT = 8
 # Literal domain keywords used as one relevance signal (never the sole signal).
 # Kept as module-level state so it can be reused by discover_relevant().
 _DOMAIN_WORDS = {
-    "system": ("system", "battery", "cpu", "ram", "volume", "brightness", "process", "shutdown", "restart", "sleep", "lock", "environment", "hardware", "installed apps", "runtime", "resource"),
+    "system": ("system", "battery", "cpu", "ram", "volume", "brightness", "process", "shutdown", "restart", "sleep", "lock", "environment", "hardware", "installed apps", "runtime", "resource", "reminder", "alarm", "switch", "model"),
     "processes": ("process", "task manager", "pid"),
-    "applications": ("application", "app", "launch", "open", "focus"),
-    "filesystem": ("file", "folder", "pdf", "document", "delete", "move", "search"),
-    "browser": ("google", "search", "youtube", "website", "browser", "tab", "scroll", "url"),
+    "applications": ("application", "app", "launch", "open", "focus", "camera"),
+    "filesystem": ("file", "folder", "pdf", "document", "delete", "move", "search", "drive", "d:", "rename"),
+    "browser": ("google", "search", "youtube", "website", "browser", "tab", "scroll", "url", "chrome", "headless", "web", "internet"),
     "media": ("music", "song", "track", "play", "pause", "mute", "unmute", "next", "previous"),
     "writing": ("write", "draft", "paragraph", "compose", "insert", "paste", "type"),
-    "desktop": ("screen", "capture", "desktop", "window", "ocr", "visible", "monitor"),
-    "integrations": ("mcp", "server", "integration"),
+    "desktop": ("screen", "capture", "desktop", "window", "ocr", "visible", "monitor", "scan"),
+    "integrations": ("mcp", "server", "integration", "plugin"),
     "permissions": ("confirm", "confirmation", "approve", "approved", "yes", "reject", "cancel"),
 }
 # Fallback domains when a query matches nothing specific.
@@ -380,6 +380,69 @@ class ToolRegistry:
                       for spec in remaining]
             scored.sort(key=lambda item: item[1], reverse=True)
             selected = [spec for spec, score in scored if score > 0]
+
+            if len(domains) > 1 and selected and limit > 0:
+                score_by_name = {spec.name: score for spec, score in scored}
+                buckets: Dict[str, List[ToolSpec]] = {domain: [] for domain in domains}
+                others: List[ToolSpec] = []
+                for spec in selected:
+                    bucket_domain = spec.domain
+                    if bucket_domain == "files" and "filesystem" in buckets:
+                        bucket_domain = "filesystem"
+                    elif bucket_domain == "screen" and "desktop" in buckets:
+                        bucket_domain = "desktop"
+                    if bucket_domain in buckets:
+                        buckets[bucket_domain].append(spec)
+                    else:
+                        others.append(spec)
+
+                non_empty_domains = [
+                    d for d, items in buckets.items() if items
+                ]
+                non_empty_domains.sort(
+                    key=lambda d: (score_by_name.get(buckets[d][0].name, 0.0), d),
+                    reverse=True,
+                )
+                top_score = scored[0][1] if scored else 0.0
+                target_count = max(0, limit - len(forced))
+
+                if len(non_empty_domains) > 1:
+                    diversified: List[ToolSpec] = []
+                    picked_names: set[str] = set()
+                    if limit < DEFAULT_SCHEMA_LIMIT and top_score >= 5.0:
+                        seed_domains = [
+                            d for d in non_empty_domains
+                            if score_by_name.get(buckets[d][0].name, 0.0) >= 5.0
+                        ]
+                        for domain in seed_domains:
+                            if len(diversified) >= target_count:
+                                break
+                            spec = buckets[domain][0]
+                            diversified.append(spec)
+                            picked_names.add(spec.name)
+                    else:
+                        positions = {d: 0 for d in non_empty_domains}
+                        while len(diversified) < target_count:
+                            progressed = False
+                            for domain in non_empty_domains:
+                                pos = positions[domain]
+                                items = buckets[domain]
+                                if pos < len(items):
+                                    spec = items[pos]
+                                    positions[domain] = pos + 1
+                                    if spec.name not in picked_names:
+                                        diversified.append(spec)
+                                        picked_names.add(spec.name)
+                                    progressed = True
+                                    if len(diversified) >= target_count:
+                                        break
+                            if not progressed:
+                                break
+                    for spec in selected:
+                        if spec.name not in picked_names:
+                            diversified.append(spec)
+                            picked_names.add(spec.name)
+                    selected = diversified
 
             # If nothing scored above zero but there is a query, fall back to
             # broad default domains (preserves prior behavior for vague input).

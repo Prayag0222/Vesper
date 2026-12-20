@@ -8,6 +8,7 @@ providers without editing protected Core code.
 from app.voice.providers.adapters import (
     EdgeTTSProvider,
     IndicTranscribeProvider,
+    OnlineSTTProvider,
     PiperProvider,
     PocketHindiProvider,
 )
@@ -65,6 +66,7 @@ __all__ = [
     "build_default_tts_registry",
     # Adapters
     "IndicTranscribeProvider",
+    "OnlineSTTProvider",
     "PiperProvider",
     "PocketHindiProvider",
     "EdgeTTSProvider",

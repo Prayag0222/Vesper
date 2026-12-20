@@ -1,8 +1,8 @@
-FROM hf.co/unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M
+FROM D:/Edith/models/Qwen/Qwen3.5-4B-UD-Q4_K_XL.gguf
 
-PARAMETER temperature 0.7
-PARAMETER top_p 0.8
+PARAMETER temperature 0.6
+PARAMETER top_p 0.95
 PARAMETER top_k 20
-PARAMETER repeat_penalty 1.1
-PARAMETER num_ctx 4096
+PARAMETER repeat_penalty 1.05
+PARAMETER num_ctx 16384
 PARAMETER num_gpu 999

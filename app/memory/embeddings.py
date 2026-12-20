@@ -1,10 +1,9 @@
-from sentence_transformers import SentenceTransformer
-
-
 class EmbeddingService:
     MODEL_NAME = "all-MiniLM-L6-v2"
 
     def __init__(self):
+        from sentence_transformers import SentenceTransformer
+
         self.model = SentenceTransformer(
             self.MODEL_NAME,
             local_files_only=True,

@@ -35,7 +35,8 @@ class VoiceRegistryFactoryTests(unittest.TestCase):
 
         self.assertEqual(registry.selected_name(), "indic-transcribe-flex")
         names = [entry["name"] for entry in registry.list()]
-        self.assertEqual(names, ["indic-transcribe-flex"])
+        self.assertIn("indic-transcribe-flex", names)
+        self.assertIn("groq-whisper", names)
 
     def test_build_default_tts_registry_offline_and_online_defaults(self):
         with tempfile.TemporaryDirectory() as tmpdir:

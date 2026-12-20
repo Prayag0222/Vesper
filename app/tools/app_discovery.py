@@ -572,7 +572,7 @@ def resolve(query: str, index: ApplicationIndex) -> Resolution:
 class ApplicationRegistry:
     """Cached, thread-safe application index shared by the tool layer."""
 
-    def __init__(self, ttl_seconds: float = 300.0, *, index_builder=None):
+    def __init__(self, ttl_seconds: float = 1800.0, *, index_builder=None):
         self.ttl = max(0.0, float(ttl_seconds))
         self._index_builder = index_builder or build_index
         self._index: Optional[ApplicationIndex] = None
@@ -634,6 +634,54 @@ class ApplicationRegistry:
 
 
 application_registry = ApplicationRegistry()
+
+
+def disambiguate_application_matches(query: str, matches) -> Optional[DiscoveredApplication]:
+    """Disambiguate duplicate Windows shims/entries for the same application.
+
+    Returns a preferred DiscoveredApplication when all non-packaged matches share
+    the same executable basename (e.g., System32/Windows/WindowsApps notepad.exe),
+    or None when matches represent genuinely distinct applications.
+    """
+    apps = [getattr(item, "application", item) for item in (matches or ())]
+    apps = [app for app in apps if isinstance(app, DiscoveredApplication)]
+    if len(apps) < 2:
+        return apps[0] if apps else None
+
+    cleaned_query = str(query or "").strip().casefold()
+    non_packaged = [app for app in apps if app.source != "packaged"]
+    packaged = [app for app in apps if app.source == "packaged"]
+    if not non_packaged:
+        return None
+    basenames = {os.path.basename(app.executable).casefold() for app in non_packaged}
+    if len(basenames) != 1:
+        return None
+    if packaged and any(app.name.strip().casefold() != cleaned_query for app in packaged):
+        return None
+
+    def _rank(app: DiscoveredApplication) -> tuple[int, str]:
+        exe = app.executable.casefold()
+        if app.source == "app_paths":
+            tier = 0
+        elif app.source == "start_menu":
+            tier = 1
+        elif "\\system32\\" in exe or "/system32/" in exe:
+            tier = 2
+        elif "\\program files" in exe or "/program files" in exe:
+            tier = 3
+        elif app.source == "uninstall":
+            tier = 4
+        elif app.source == "path" and "windowsapps" not in exe:
+            tier = 5
+        elif app.source == "path":
+            tier = 6
+        elif app.source == "packaged":
+            tier = 7
+        else:
+            tier = 8
+        return (tier, exe)
+
+    return min(apps, key=_rank)
 
 
 def resolve_application(app_name: str) -> Optional[DiscoveredApplication]:

@@ -57,6 +57,30 @@ available to people cloning the repository. If a small fixture is genuinely
 required by a test, add that specific fixture intentionally rather than
 assuming the wildcard-ignored local copy will be present.
 
+## How VESPER Chat vs. Specialist Agent Routing Works
+
+VESPER separates **main conversation** from **specialist agent tool execution** so you can keep chat/memory local while accelerating multi-step tasks with cloud models, with automatic fallback to your local model (`vesper-core:latest`).
+
+1. **Main Chat Window (`app/core/assistant.py` & `app/llm/client.py`):**
+   - Controlled by `ModelManager` (`models/llm/models.json` + `OLLAMA_MODEL` in `.env`, defaulting to local `vesper-core:latest`).
+   - You can switch providers at any time (even if the local model is busy/unavailable) by saying **"switch to cloud mode"** or **"switch to local mode"**.
+   - Structured memory extraction (`memory_extraction`) always stays pinned to your local Ollama model.
+
+2. **Specialist Agent Routing (`AgentHub` + `ModelRouter` + `ModelPolicy`):**
+   - When a request is routed to a specialist agent (`browser_agent`, `coding_agent`, `research_agent`, `system_agent`, `morning_digest_agent`), `ModelRouter` (`app/agents/model_router.py`) selects the agent's configured endpoint from `app/agents/model_policy.py` and `.env`.
+   - Each agent requires **both** a provider/model name **and** API credentials in `.env`:
+     - Shared provider keys in `.env`: `ONLINE_API_BASE_URL` + `ONLINE_API_KEY` (for `groq` / OpenAI-compatible) and `GEMINI_API_KEY` (for `gemini`).
+     - Optional per-agent overrides in `.env`:
+       - `AGENT_BROWSER_PROVIDER`, `AGENT_BROWSER_MODEL`, `AGENT_BROWSER_API_KEY`, `AGENT_BROWSER_BASE_URL`
+       - `AGENT_CODING_PROVIDER`, `AGENT_CODING_MODEL`, `AGENT_CODING_API_KEY`, `AGENT_CODING_BASE_URL`
+       - `AGENT_RESEARCH_PROVIDER`, `AGENT_RESEARCH_MODEL`, `AGENT_RESEARCH_API_KEY`, `AGENT_RESEARCH_BASE_URL`
+       - `AGENT_SYSTEM_ALLOW_CLOUD`, `AGENT_SYSTEM_PROVIDER`, `AGENT_SYSTEM_MODEL`
+
+3. **Automatic Local Fallback & Security Boundaries:**
+   - **API missing or cloud unreachable:** `ModelRouter._probe_endpoint()` checks credentials and reachability; if unavailable, it falls back through the policy list to `local_fallback` (`ollama/vesper-core:latest`).
+   - **Runtime cloud failure:** If a cloud API call fails mid-execution (timeout, HTTP error, rate limit), `RoutedLLM` automatically falls back to `local_fallback` (`vesper-core:latest`).
+   - **Security:** API keys live only in `.env` (never stored in model payloads or prompts, and never logged). `system_agent` defaults to local-only (`allow_cloud=false`), and `PermissionManager` (`app/tools/permissions.py`) enforces confirmations for destructive operations, shell/code execution, and sensitive paths.
+
 ## More documentation
 
 - [Documentation index](docs/README.md)

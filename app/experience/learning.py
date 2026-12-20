@@ -156,3 +156,35 @@ class LearningEngine:
             field = "supporting_trace_ids" if link["evidence_role"] == "supporting" else "contradictory_trace_ids"
             result[field].append(link["trace_id"])
         return result
+
+    def optimize_skill_from_traces(self, capability: str, current_instructions: str = "") -> dict:
+        """Synthesize a reviewable prompt/skill optimization proposal from verified traces."""
+        self.analyze()
+        candidates = self.list_candidates()
+        successes = [c for c in candidates if c.get("candidate_type") == "successful_strategy"]
+        failures = [c for c in candidates if c.get("candidate_type") == "repeated_failure_pattern"]
+        successes.sort(key=lambda c: (-float(c.get("confidence", 0.0)), -len(c.get("supporting_trace_ids", []))))
+        failures.sort(key=lambda c: (-float(c.get("confidence", 0.0)), -len(c.get("supporting_trace_ids", []))))
+
+        recommended_tools = successes[0]["tool_names"] if successes else []
+        top_confidence = float(successes[0]["confidence"]) if successes else 0.0
+        avoid_tools = [f["tool_names"] for f in failures[:3]]
+
+        lines = [current_instructions.strip()] if str(current_instructions or "").strip() else []
+        lines.append(f"Capability: {str(capability or 'general').strip()}")
+        if recommended_tools:
+            lines.append(f"Preferred verified tool sequence: {' -> '.join(recommended_tools)} (confidence {top_confidence:.2f}).")
+        if avoid_tools:
+            lines.append(f"Avoid known failure patterns: {avoid_tools}.")
+
+        return {
+            "ok": True,
+            "capability": str(capability or "general").strip(),
+            "recommended_tool_order": recommended_tools,
+            "avoid_patterns": avoid_tools,
+            "confidence": top_confidence,
+            "supporting_candidates": len(successes),
+            "failure_warnings": len(failures),
+            "optimized_instructions": "\n".join(lines),
+            "auto_activated": False,
+        }

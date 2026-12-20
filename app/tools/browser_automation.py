@@ -6,11 +6,18 @@ import os
 import ipaddress
 import re
 from pathlib import Path
+from typing import Optional
 from urllib.parse import urlsplit, urlunsplit
+
+from app.tools.browser_session import _DEFAULT_CDP_ENDPOINT, probe_cdp_endpoint
 
 
 def _endpoint():
     endpoint = os.environ.get("VESPER_CDP_ENDPOINT", "").strip()
+    if not endpoint:
+        if probe_cdp_endpoint(_DEFAULT_CDP_ENDPOINT, timeout=0.2):
+            return _DEFAULT_CDP_ENDPOINT
+        return ""
     try:
         parts = urlsplit(endpoint)
         host = parts.hostname or ""
@@ -41,7 +48,8 @@ def _session():
     manager = sync_playwright().start()
     try:
         browser = manager.chromium.connect_over_cdp(endpoint, timeout=5000)
-        pages = [page for context in browser.contexts for page in context.pages]
+        contexts = list(getattr(browser, "contexts", []) or [])
+        pages = list(contexts[0].pages) if contexts else []
         return manager, browser, pages
     except Exception:
         manager.stop()
@@ -59,11 +67,100 @@ def list_tabs(*, cancellation_event=None):
                 parts = urlsplit(page.url)
                 safe_url = urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))[:500]
                 tabs.append({"index": i, "title": page.title()[:300], "url": safe_url})
-            return {"ok": True, "tabs": tabs}
+            return {"ok": True, "tabs": tabs, "count": len(tabs), "mode": "cdp"}
         finally:
             manager.stop()
     except Exception as exc:
         return {"ok": False, "error": f"Browser session unavailable ({type(exc).__name__})"}
+
+
+def switch_tab(tab_index: Optional[int] = None, query: str = "", *, cancellation_event=None):
+    if cancellation_event and cancellation_event.is_set():
+        return {"ok": False, "error": "Tab switch cancelled"}
+    try:
+        manager, browser, pages = _session()
+        try:
+            if not pages:
+                return {"ok": False, "error": "No browser tabs are open"}
+            target_idx = tab_index
+            needle = " ".join(str(query or "").split()).casefold()
+            if needle:
+                matched = None
+                for i, page in enumerate(pages):
+                    if needle in (page.title() or "").casefold() or needle in (page.url or "").casefold():
+                        matched = i
+                        break
+                if matched is not None:
+                    target_idx = matched
+                elif target_idx is None:
+                    return {"ok": False, "error": f"No browser tab matching '{query}'"}
+            if target_idx is None:
+                target_idx = 0
+            page = _page(pages, target_idx)
+            page.bring_to_front()
+            parts = urlsplit(page.url or "")
+            safe_url = urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))[:500]
+            return {
+                "ok": True,
+                "index": target_idx,
+                "title": (page.title() or "")[:300],
+                "url": safe_url,
+                "mode": "cdp",
+            }
+        finally:
+            manager.stop()
+    except Exception as exc:
+        return {"ok": False, "error": f"Tab switch failed ({type(exc).__name__})"}
+
+
+def new_tab(url: str = "", *, cancellation_event=None):
+    if cancellation_event and cancellation_event.is_set():
+        return {"ok": False, "error": "New tab cancelled"}
+    safe = ""
+    if url:
+        parts = urlsplit(url)
+        if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username or parts.password:
+            return {"ok": False, "error": "Only credential-free HTTP or HTTPS URLs are supported"}
+        safe = url
+    try:
+        manager, browser, pages = _session()
+        try:
+            contexts = list(getattr(browser, "contexts", []) or [])
+            context = contexts[0] if contexts else browser.new_context()
+            page = context.new_page()
+            if safe:
+                page.goto(safe, wait_until="domcontentloaded", timeout=8000)
+            all_pages = list(context.pages)
+            idx = all_pages.index(page) if page in all_pages else len(all_pages) - 1
+            parts = urlsplit(page.url or "")
+            safe_url = urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))[:500]
+            return {
+                "ok": True,
+                "action": "new_tab",
+                "index": idx,
+                "title": (page.title() or "")[:300],
+                "url": safe_url,
+                "mode": "cdp",
+            }
+        finally:
+            manager.stop()
+    except Exception as exc:
+        return {"ok": False, "error": f"New tab failed ({type(exc).__name__})"}
+
+
+def close_tab(tab_index: int = 0, *, cancellation_event=None):
+    if cancellation_event and cancellation_event.is_set():
+        return {"ok": False, "error": "Close tab cancelled"}
+    try:
+        manager, browser, pages = _session()
+        try:
+            page = _page(pages, tab_index)
+            page.close()
+            return {"ok": True, "action": "close_tab", "closed_index": tab_index, "mode": "cdp"}
+        finally:
+            manager.stop()
+    except Exception as exc:
+        return {"ok": False, "error": f"Close tab failed ({type(exc).__name__})"}
 
 
 def _page(pages, index):

@@ -15,16 +15,26 @@ No site-specific workflows, no separate authorization pipeline, no MCP stack.
 from __future__ import annotations
 
 import base64
+import ctypes
+import os
 import re
+import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Optional
 from urllib.parse import urlsplit, urlunsplit
 
 from playwright.sync_api import Page
 
-from app.tools.browser_session import browser_session
+from app.tools.browser_session import (
+    browser_session,
+    find_chrome_executable,
+    focus_chrome_window,
+    inspect_chrome_uia_window,
+    is_cdp_available,
+    list_chrome_windows,
+)
 
 _DOWNLOAD_CAP_BYTES = 50 * 1024 * 1024
 _NAVIGATION_TIMEOUT = 8000
@@ -39,7 +49,7 @@ def _safe_url(url: str) -> str:
             return ""
         if parts.username or parts.password:
             return ""
-        return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))[:500]
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, parts.query, ""))[:500]
     except Exception:
         return ""
 
@@ -48,10 +58,51 @@ def _validate_url(url: str) -> str | None:
     """Return a sanitized http/https URL, or None if invalid."""
     if not isinstance(url, str) or len(url) > 2000:
         return None
-    parts = urlsplit(url)
+    parts = urlsplit(url.strip())
     if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username or parts.password:
         return None
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))[:500]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, parts.query, ""))[:2000]
+
+
+def _send_hotkey(*vk_codes: int) -> bool:
+    if os.name != "nt" or not vk_codes:
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        for vk in vk_codes:
+            user32.keybd_event(int(vk), 0, 0, 0)
+        for vk in reversed(vk_codes):
+            user32.keybd_event(int(vk), 0, 0x0002, 0)
+        return True
+    except Exception:
+        return False
+
+
+def _type_unicode_text(text: str) -> bool:
+    if os.name != "nt":
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        for char in text:
+            encoded = char.encode("utf-16-le", errors="surrogatepass")
+            units = [encoded[i] | (encoded[i + 1] << 8) for i in range(0, len(encoded), 2)]
+            for unit in units:
+                user32.keybd_event(0, unit, 0x0004, 0)
+                user32.keybd_event(0, unit, 0x0004 | 0x0002, 0)
+        return True
+    except Exception:
+        return False
+
+
+def _session_mode() -> str:
+    """Return 'cdp', 'playwright', or 'window_uia' depending on active browser state."""
+    if browser_session.is_cdp_connected() or is_cdp_available():
+        return "cdp"
+    if browser_session.is_started():
+        return "playwright"
+    if list_chrome_windows():
+        return "window_uia"
+    return "playwright"
 
 
 def _sanitize_download_filename(name: str) -> str:
@@ -119,39 +170,176 @@ def browser_close() -> dict:
 
 def browser_list_tabs() -> dict:
     """List open browser tabs/pages with bounded title and URL metadata."""
+    mode = _session_mode()
+    if mode == "window_uia":
+        info = inspect_chrome_uia_window()
+        if not info.get("ok"):
+            return {"ok": False, "error": info.get("error", "Chrome window unavailable"), "mode": "window_uia"}
+        tabs = info.get("tabs", [])
+        return {"ok": True, "tabs": tabs, "count": len(tabs), "mode": "window_uia"}
     try:
         tabs = browser_session.list_pages()
     except Exception as exc:  # pragma: no cover - environment-dependent
         return {"ok": False, "error": f"Browser session unavailable ({type(exc).__name__})"}
-    return {"ok": True, "tabs": tabs, "count": len(tabs)}
+    resolved_mode = "cdp" if browser_session.is_cdp_connected() else "playwright"
+    return {"ok": True, "tabs": tabs, "count": len(tabs), "mode": resolved_mode}
 
 
-def browser_new_tab() -> dict:
-    """Open a new browser tab in the persistent session."""
+def browser_new_tab(url: str = "") -> dict:
+    """Open a new browser tab in the active Chrome or persistent session."""
+    safe = ""
+    if str(url or "").strip():
+        candidate = str(url).strip()
+        if "://" not in candidate and "." in candidate and " " not in candidate:
+            candidate = "https://" + candidate
+        safe = _validate_url(candidate) or ""
+        if not safe:
+            return {"ok": False, "error": "Only credential-free HTTP or HTTPS URLs are supported"}
+    mode = _session_mode()
+    if mode == "window_uia":
+        focused = focus_chrome_window()
+        if not focused.get("ok"):
+            return {"ok": False, "error": focused.get("error", "Chrome window unavailable"), "mode": "window_uia"}
+        chrome_exe = find_chrome_executable()
+        if safe and chrome_exe:
+            try:
+                subprocess.Popen([chrome_exe, "--new-tab", safe], shell=False)
+                time.sleep(0.25)
+                focus_chrome_window(focused.get("hwnd", 0))
+            except Exception as exc:
+                return {"ok": False, "error": f"Failed to open Chrome tab: {exc}", "mode": "window_uia"}
+        else:
+            if not _send_hotkey(0x11, 0x54):  # Ctrl+T
+                return {"ok": False, "error": "Failed to open new tab in Chrome window", "mode": "window_uia"}
+            if safe:
+                time.sleep(0.15)
+                _type_unicode_text(safe)
+                _send_hotkey(0x0D)  # Enter
+        return {
+            "ok": True,
+            "action": "new_tab",
+            "index": 0,
+            "title": focused.get("title", "")[:300],
+            "url": safe[:500],
+            "mode": "window_uia",
+        }
     try:
-        index = browser_session.new_page()
+        index = browser_session.new_page(url=safe)
+        if browser_session.is_cdp_connected():
+            focus_chrome_window()
         tabs = browser_session.list_pages()
         page_info = tabs[index] if 0 <= index < len(tabs) else {}
     except Exception as exc:
         return {"ok": False, "error": f"New tab failed ({type(exc).__name__})"}
+    resolved_mode = "cdp" if browser_session.is_cdp_connected() else "playwright"
     return {
         "ok": True,
         "action": "new_tab",
         "index": index,
         "title": page_info.get("title", "")[:300],
-        "url": page_info.get("url", "")[:500],
+        "url": page_info.get("url", safe)[:500],
+        "mode": resolved_mode,
     }
+
+
+def browser_switch_tab(tab_index: Optional[int] = None, query: str = "") -> dict:
+    """Switch focus to an open browser tab by index or title/URL query."""
+    mode = _session_mode()
+    if mode == "window_uia":
+        info = inspect_chrome_uia_window()
+        if not info.get("ok"):
+            return {"ok": False, "error": info.get("error", "Chrome window unavailable"), "mode": "window_uia"}
+        tabs = info.get("tabs", [])
+        win = info.get("window") or {}
+        needle = " ".join(str(query or "").split()).casefold()
+        target_idx = tab_index
+        if needle:
+            matched = next(
+                (i for i, t in enumerate(tabs)
+                 if needle in str(t.get("title", "")).casefold()
+                 or needle in str(t.get("url", "")).casefold()),
+                None,
+            )
+            if matched is None:
+                for w in list_chrome_windows():
+                    if needle in w["title"].casefold():
+                        focused = focus_chrome_window(w["hwnd"])
+                        if focused.get("ok"):
+                            return {
+                                "ok": True,
+                                "index": 0,
+                                "title": focused.get("title", "")[:300],
+                                "url": "",
+                                "mode": "window_uia",
+                            }
+                return {"ok": False, "error": f"No Chrome tab matching '{query}'", "mode": "window_uia"}
+            target_idx = matched
+        if target_idx is None:
+            target_idx = 0
+        if isinstance(target_idx, bool) or not isinstance(target_idx, int) or target_idx < 0 or (tabs and target_idx >= len(tabs)):
+            return {"ok": False, "error": "Tab index is unavailable", "mode": "window_uia"}
+        focus_chrome_window(win.get("hwnd", 0))
+        tab_info = tabs[target_idx] if target_idx < len(tabs) else {"title": win.get("title", ""), "url": info.get("url", "")}
+        switched = False
+        try:
+            from app.tools import windows_uia
+            if tab_info.get("title") and win.get("hwnd") and win.get("pid"):
+                res = windows_uia.act_on_control(
+                    win.get("title", ""),
+                    {"name": tab_info["title"], "control_type": "ControlType.TabItem"},
+                    "select",
+                    target_hwnd=win["hwnd"],
+                    target_process_id=win["pid"],
+                )
+                switched = bool(res.get("ok"))
+        except Exception:
+            switched = False
+        if not switched and 0 <= target_idx <= 7:
+            switched = _send_hotkey(0x11, 0x31 + target_idx)  # Ctrl+1..8
+        if not switched:
+            return {"ok": False, "error": "Unable to switch Chrome tab via UIA", "mode": "window_uia"}
+        return {
+            "ok": True,
+            "index": target_idx,
+            "title": str(tab_info.get("title", ""))[:300],
+            "url": str(tab_info.get("url", ""))[:500],
+            "mode": "window_uia",
+        }
+    try:
+        switched = browser_session.switch_page(index=tab_index, query=query)
+        if browser_session.is_cdp_connected():
+            focus_chrome_window()
+        return {"ok": True, **switched}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
 
 
 def browser_close_tab(tab_index: int = 0) -> dict:
     """Close one browser tab by index."""
+    mode = _session_mode()
+    if mode == "window_uia":
+        if isinstance(tab_index, bool) or not isinstance(tab_index, int) or tab_index < 0:
+            return {"ok": False, "error": "Tab index is unavailable", "mode": "window_uia"}
+        if tab_index > 0:
+            sw = browser_switch_tab(tab_index=tab_index)
+            if not sw.get("ok"):
+                return sw
+            time.sleep(0.1)
+        else:
+            focused = focus_chrome_window()
+            if not focused.get("ok"):
+                return {"ok": False, "error": focused.get("error", "Chrome window unavailable"), "mode": "window_uia"}
+        if not _send_hotkey(0x11, 0x57):  # Ctrl+W
+            return {"ok": False, "error": "Failed to close Chrome tab", "mode": "window_uia"}
+        return {"ok": True, "action": "close_tab", "closed_index": tab_index, "mode": "window_uia"}
     try:
         browser_session.close_page(tab_index)
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
     except Exception as exc:  # pragma: no cover - environment-dependent
         return {"ok": False, "error": f"Close tab failed ({type(exc).__name__})"}
-    return {"ok": True, "action": "close_tab", "closed_index": tab_index}
+    resolved_mode = "cdp" if browser_session.is_cdp_connected() else "playwright"
+    return {"ok": True, "action": "close_tab", "closed_index": tab_index, "mode": resolved_mode}
 
 
 # --------------------------------------------------------------------------- #
@@ -164,6 +352,37 @@ def browser_navigate(url: str, tab_index: int = 0) -> dict:
     if safe is None:
         return {"ok": False, "error": "Only credential-free HTTP or HTTPS URLs are supported"}
     started = time.monotonic()
+    mode = _session_mode()
+    if mode == "window_uia":
+        if tab_index > 0:
+            sw = browser_switch_tab(tab_index=tab_index)
+            if not sw.get("ok"):
+                return sw
+        focused = focus_chrome_window()
+        if not focused.get("ok"):
+            return {"ok": False, "error": focused.get("error", "Chrome window unavailable"), "mode": "window_uia"}
+        navigated = False
+        if _send_hotkey(0x11, 0x4C):  # Ctrl+L
+            time.sleep(0.1)
+            if _type_unicode_text(safe) and _send_hotkey(0x0D):
+                navigated = True
+        if not navigated:
+            chrome_exe = find_chrome_executable()
+            if chrome_exe:
+                subprocess.Popen([chrome_exe, "--new-tab", safe], shell=False)
+                navigated = True
+        if not navigated:
+            return {"ok": False, "error": "Browser navigation failed in Chrome window", "mode": "window_uia"}
+        duration = (time.monotonic() - started) * 1000
+        return {
+            "ok": True,
+            "action": "navigate",
+            "tab_index": tab_index,
+            "url": safe[:500],
+            "title": focused.get("title", "")[:300],
+            "navigation_ms": round(duration, 2),
+            "mode": "window_uia",
+        }
     try:
         # Ensure page 0 exists (auto-create first page).
         pages = browser_session.list_pages()
@@ -177,9 +396,12 @@ def browser_navigate(url: str, tab_index: int = 0) -> dict:
             }
 
         info = browser_session.with_page(tab_index, _nav)
+        if browser_session.is_cdp_connected():
+            focus_chrome_window()
     except Exception as exc:
         return {"ok": False, "error": f"Browser navigation failed: {exc}"}
     duration = (time.monotonic() - started) * 1000
+    resolved_mode = "cdp" if browser_session.is_cdp_connected() else "playwright"
     return {
         "ok": True,
         "action": "navigate",
@@ -187,6 +409,7 @@ def browser_navigate(url: str, tab_index: int = 0) -> dict:
         "url": info["url"],
         "title": info["title"],
         "navigation_ms": round(duration, 2),
+        "mode": resolved_mode,
     }
 
 
@@ -196,6 +419,40 @@ def browser_navigate(url: str, tab_index: int = 0) -> dict:
 
 def browser_read_page_text(tab_index: int = 0) -> dict:
     """Read bounded visible text from one browser tab (untrusted page data)."""
+    mode = _session_mode()
+    if mode == "window_uia":
+        if tab_index > 0:
+            sw = browser_switch_tab(tab_index=tab_index)
+            if not sw.get("ok"):
+                return sw
+            time.sleep(0.15)
+        info = inspect_chrome_uia_window()
+        if not info.get("ok"):
+            return {"ok": False, "error": info.get("error", "Chrome window unavailable"), "mode": "window_uia"}
+        win = info.get("window") or {}
+        text = str(info.get("text") or "").strip()
+        if len(text) < 20 and win.get("bounds"):
+            try:
+                focus_chrome_window(win.get("hwnd", 0))
+                time.sleep(0.1)
+                from app.tools import screen_tools
+                ocr = screen_tools.read_screen(region=win["bounds"])
+                ocr_text = str(ocr.get("text") or "").strip()
+                if ocr_text:
+                    text = ocr_text if not text else f"{text}\n{ocr_text}"
+            except Exception:
+                pass
+        if not text:
+            return {"ok": False, "error": "Chrome window has no visible text to inspect", "mode": "window_uia"}
+        return {
+            "ok": True,
+            "untrusted_page_data": True,
+            "title": str(win.get("title", ""))[:300],
+            "url": str(info.get("url", ""))[:500],
+            "text": text[:8000],
+            "truncated": len(text) > 8000,
+            "mode": "window_uia",
+        }
 
     def _read(page: Page) -> dict:
         page.set_default_timeout(4000)
@@ -222,6 +479,7 @@ def browser_read_page_text(tab_index: int = 0) -> dict:
         return {"ok": False, "error": f"Browser page inspection failed ({type(exc).__name__})"}
     if result is None:
         return {"ok": False, "error": "Browser page has no visible text to inspect"}
+    resolved_mode = "cdp" if browser_session.is_cdp_connected() else "playwright"
     return {
         "ok": True,
         "untrusted_page_data": True,
@@ -229,6 +487,7 @@ def browser_read_page_text(tab_index: int = 0) -> dict:
         "url": result["url"],
         "text": result["text"],
         "truncated": result["truncated"],
+        "mode": resolved_mode,
     }
 
 
@@ -241,6 +500,46 @@ def browser_inspect_elements(tab_index: int = 0, limit: int = 40) -> dict:
     """
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
         return {"ok": False, "error": "Element limit must be between 1 and 100"}
+
+    if _session_mode() == "window_uia":
+        focused = focus_chrome_window()
+        if not focused.get("ok"):
+            return {"ok": False, "error": focused.get("error", "Chrome window unavailable"), "mode": "window_uia"}
+        from app.tools import windows_uia
+        inspected = windows_uia.inspect_window(
+            focused.get("title", ""),
+            target_hwnd=focused.get("hwnd", 0),
+            target_process_id=focused.get("pid", 0),
+        )
+        if not inspected.get("ok"):
+            return {"ok": False, "error": inspected.get("error", "UIA inspection failed"), "mode": "window_uia"}
+        interactive_types = {"button", "hyperlink", "edit", "tabitem", "menuitem", "combobox", "checkbox", "radiobutton"}
+        elements = []
+        for elem in inspected.get("elements", []):
+            ctype = str(elem.get("control_type") or "")
+            name = str(elem.get("name") or "").strip()[:160]
+            aid = str(elem.get("automation_id") or "").strip()
+            if not name and not aid:
+                continue
+            if ctype.casefold() in interactive_types or elem.get("is_keyboard_focusable"):
+                loc = {"strategy": "label", "target": name} if name else {"strategy": "css", "target": aid}
+                elements.append({
+                    "role": ctype.lower(),
+                    "name": name,
+                    "tag": ctype.lower(),
+                    "automation_id": aid,
+                    "locator": loc,
+                })
+                if len(elements) >= limit:
+                    break
+        return {
+            "ok": True,
+            "untrusted_page_data": True,
+            "elements": elements,
+            "truncated": False,
+            "url": "",
+            "mode": "window_uia",
+        }
 
     def _inspect(page: Page) -> dict:
         try:
@@ -334,6 +633,53 @@ def browser_interact(
         return {"ok": False, "error": "Browser field value exceeds its limit"}
     if action == "press_key" and (not isinstance(target, str) or len(target) > 50):
         return {"ok": False, "error": "Browser press_key requires a bounded key target"}
+
+    if _session_mode() == "window_uia":
+        focused = focus_chrome_window()
+        if not focused.get("ok"):
+            return {"ok": False, "error": focused.get("error", "Chrome window unavailable"), "mode": "window_uia"}
+        if action == "press_key":
+            vk_map = {
+                "enter": 0x0D, "return": 0x0D, "escape": 0x1B, "esc": 0x1B,
+                "space": 0x20, "tab": 0x09, "backspace": 0x08, "back": 0x08,
+                "arrowdown": 0x28, "down": 0x28, "arrowup": 0x26, "up": 0x26,
+                "arrowleft": 0x25, "left": 0x25, "arrowright": 0x27, "right": 0x27,
+            }
+            vk = vk_map.get(target.strip().lower())
+            if vk is None:
+                return {"ok": False, "error": f"Unsupported key '{target}' in window_uia mode", "mode": "window_uia"}
+            _send_hotkey(vk)
+            return {"ok": True, "action": action, "performed": True, "key": target, "mode": "window_uia"}
+        if action in {"click", "fill"}:
+            from app.tools import windows_uia
+            clean_target = target.split("|", 1)[-1].strip() if "|" in target else target.strip()
+            locator = {"name": clean_target}
+            uia_action = "invoke" if action == "click" else "set_value"
+            res = windows_uia.act_on_control(
+                focused.get("title", ""),
+                locator,
+                uia_action,
+                value=value if action == "fill" else "",
+                target_hwnd=focused.get("hwnd", 0),
+                target_process_id=focused.get("pid", 0),
+            )
+            if not res.get("ok") and action == "fill":
+                focus_res = windows_uia.act_on_control(
+                    focused.get("title", ""),
+                    locator,
+                    "focus",
+                    target_hwnd=focused.get("hwnd", 0),
+                    target_process_id=focused.get("pid", 0),
+                )
+                if focus_res.get("ok"):
+                    _send_hotkey(0x11, 0x41)  # Ctrl+A
+                    time.sleep(0.05)
+                    _type_unicode_text(value)
+                    return {"ok": True, "action": action, "performed": True, "verified": True, "mode": "window_uia"}
+            if not res.get("ok"):
+                return {"ok": False, "error": res.get("error", f"UIA {action} failed"), "mode": "window_uia"}
+            return {"ok": True, "action": action, "performed": True, "verified": True, "mode": "window_uia"}
+        return {"ok": False, "error": f"Action '{action}' requires CDP/Playwright mode", "mode": "window_uia"}
 
     started = time.monotonic()
     try:
@@ -439,6 +785,17 @@ def browser_scroll(tab_index: int = 0, direction: str = "down", amount: int = 60
     if direction not in {"up", "down"} or isinstance(amount, bool) or not isinstance(amount, int) or not 1 <= amount <= 3000:
         return {"ok": False, "error": "Scroll direction or amount is invalid"}
 
+    if _session_mode() == "window_uia":
+        focused = focus_chrome_window()
+        if not focused.get("ok"):
+            return {"ok": False, "error": focused.get("error", "Chrome window unavailable"), "mode": "window_uia"}
+        vk = 0x22 if direction == "down" else 0x21  # VK_NEXT (PageDown) / VK_PRIOR (PageUp)
+        steps = max(1, min(6, round(amount / 400)))
+        for _ in range(steps):
+            _send_hotkey(vk)
+            time.sleep(0.05)
+        return {"ok": True, "action": "scroll", "direction": direction, "steps": steps, "mode": "window_uia"}
+
     def _scroll(page: Page) -> dict:
         delta = amount if direction == "down" else -amount
         page.mouse.wheel(0, delta)
@@ -451,6 +808,44 @@ def browser_scroll(tab_index: int = 0, direction: str = "down", amount: int = 60
     except Exception as exc:
         return {"ok": False, "error": f"Browser scrolling failed ({type(exc).__name__})"}
     return {"ok": True, "action": "scroll", **result}
+
+
+def browser_back(tab_index: int = 0) -> dict:
+    """Navigate back in browser history."""
+    if _session_mode() == "window_uia":
+        focused = focus_chrome_window()
+        if not focused.get("ok"):
+            return {"ok": False, "error": focused.get("error", "Chrome window unavailable"), "mode": "window_uia"}
+        if not _send_hotkey(0x12, 0x25):  # Alt + Left
+            return {"ok": False, "error": "Failed to send Back shortcut", "mode": "window_uia"}
+        return {"ok": True, "action": "back", "mode": "window_uia"}
+    try:
+        def _back(page: Page) -> dict:
+            page.go_back(timeout=_NAVIGATION_TIMEOUT, wait_until="domcontentloaded")
+            return {"url": _safe_url(page.url), "title": (page.title() or "")[:300]}
+        info = browser_session.with_page(tab_index, _back)
+        return {"ok": True, "action": "back", **info}
+    except Exception as exc:
+        return {"ok": False, "error": f"Browser back failed ({type(exc).__name__})"}
+
+
+def browser_forward(tab_index: int = 0) -> dict:
+    """Navigate forward in browser history."""
+    if _session_mode() == "window_uia":
+        focused = focus_chrome_window()
+        if not focused.get("ok"):
+            return {"ok": False, "error": focused.get("error", "Chrome window unavailable"), "mode": "window_uia"}
+        if not _send_hotkey(0x12, 0x27):  # Alt + Right
+            return {"ok": False, "error": "Failed to send Forward shortcut", "mode": "window_uia"}
+        return {"ok": True, "action": "forward", "mode": "window_uia"}
+    try:
+        def _forward(page: Page) -> dict:
+            page.go_forward(timeout=_NAVIGATION_TIMEOUT, wait_until="domcontentloaded")
+            return {"url": _safe_url(page.url), "title": (page.title() or "")[:300]}
+        info = browser_session.with_page(tab_index, _forward)
+        return {"ok": True, "action": "forward", **info}
+    except Exception as exc:
+        return {"ok": False, "error": f"Browser forward failed ({type(exc).__name__})"}
 
 
 def browser_wait(tab_index: int = 0, selector: str = "", state: str = "visible", timeout: int = 5000) -> dict:
@@ -497,16 +892,23 @@ def register_browser_tools(registry) -> None:
     _add("browser_close", "Close the persistent browser session and release all pages and resources.",
          _schema(), browser_close, "browser", risk="normal", keywords=["close", "browser", "shutdown"])
 
-    # Tabs (read-only observation).
+    # Tabs (read-only observation + active window control).
     _add("browser_list_tabs", "List open browser tabs with bounded title and URL metadata.",
          _schema(), browser_list_tabs, "browser", risk="read_only",
          permissions=("desktop.observe",),
-         keywords=["tabs", "windows", "list"])
-    _add("browser_new_tab", "Open a new browser tab in the persistent session.",
-         _schema(), browser_new_tab, "browser", risk="normal", keywords=["new tab", "tab"])
+         keywords=["tabs", "windows", "list", "chrome"])
+    _add("browser_new_tab", "Open a new browser tab (optionally navigating to a URL) in the active Chrome or persistent session.",
+         _schema({"url": {"type": "string", "default": ""}}),
+         browser_new_tab, "browser", risk="normal", keywords=["new tab", "tab", "chrome"])
+    _add("browser_switch_tab", "Switch focus to an open browser tab by index or title/URL query.",
+         _schema({"tab_index": {"type": "integer", "minimum": 0, "maximum": 29},
+                  "query": {"type": "string", "default": ""}}),
+         browser_switch_tab, "browser", risk="normal",
+         permissions=("desktop.interact",),
+         keywords=["switch tab", "change tab", "tab", "chrome"])
     _add("browser_close_tab", "Close one browser tab by index.",
-         _schema({"tab_index": {"type": "integer", "minimum": 0, "maximum": 29}}, ["tab_index"]),
-         browser_close_tab, "browser", risk="normal", keywords=["close tab"])
+         _schema({"tab_index": {"type": "integer", "minimum": 0, "maximum": 29, "default": 0}}),
+         browser_close_tab, "browser", risk="normal", keywords=["close tab", "tab", "chrome"])
 
     # Navigation (credential-free http/https only).
     _add("browser_navigate", "Navigate one browser tab to an HTTP or HTTPS URL.",
@@ -549,7 +951,17 @@ def register_browser_tools(registry) -> None:
                   "amount": {"type": "integer", "minimum": 1, "maximum": 3000}}, ["direction"]),
          browser_scroll, "browser", risk="normal",
          permissions=("desktop.interact",),
-         keywords=["scroll", "page down", "viewport"])
+         keywords=["scroll", "page down", "page up", "viewport"])
+    _add("browser_back", "Go back to the previous page in the active browser tab.",
+         _schema({"tab_index": {"type": "integer", "minimum": 0, "maximum": 29}}),
+         browser_back, "browser", risk="normal",
+         permissions=("desktop.interact",),
+         keywords=["back", "previous page", "go back", "backward", "browser"])
+    _add("browser_forward", "Go forward in browser history in the active browser tab.",
+         _schema({"tab_index": {"type": "integer", "minimum": 0, "maximum": 29}}),
+         browser_forward, "browser", risk="normal",
+         permissions=("desktop.interact",),
+         keywords=["forward", "next page", "go forward", "browser"])
     _add("browser_wait", "Wait for a page element to reach a state, or for network quiet if no selector.",
          _schema({"tab_index": {"type": "integer", "minimum": 0, "maximum": 29},
                   "selector": {"type": "string"}, "state": {"type": "string", "default": "visible"},

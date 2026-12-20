@@ -3,7 +3,7 @@ import shutil
 import tempfile
 import uuid
 import hashlib
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Optional
 
 from app.tools.filesystem.path_validation import (
@@ -13,6 +13,7 @@ from app.tools.filesystem.path_validation import (
     path_chain_has_reparse as _path_chain_has_reparse,
     protected_delete_target as _protected_delete_target_module,
     is_sensitive_path as _is_sensitive_path,
+    normalize_drive_path,
 )
 from app.tools.filesystem.locking import (
     acquire_file_lock as _acquire_file_lock,
@@ -47,7 +48,7 @@ def _sha256_and_size(path: Path) -> tuple[Optional[str], int]:
 
 
 def _copy_destination_path(source: Path, destination: str, destination_name: str = "") -> Path:
-    destination_path = Path(destination).expanduser().resolve()
+    destination_path = Path(normalize_drive_path(destination)).expanduser().resolve()
     if destination_name:
         return (destination_path / destination_name).resolve()
     if destination_path.exists() and destination_path.is_dir():
@@ -65,6 +66,8 @@ def copy_file(source: str = "", destination: str = "", destination_name: str = "
         return {"ok": False, "status": "failed", "operation": operation,
                 "error": "Destination path is required", "error_code": "invalid_destination"}
 
+    source = normalize_drive_path(source)
+    destination = normalize_drive_path(destination)
     src = Path(source).expanduser().resolve()
     dst = _copy_destination_path(src, destination, destination_name)
     if _is_blocked(src) or _is_blocked(dst):
@@ -210,6 +213,8 @@ def copy_directory(source: str = "", destination: str = "", destination_name: st
         return {"ok": False, "status": "failed", "operation": operation,
                 "error": "Destination path is required", "error_code": "invalid_destination"}
 
+    source = normalize_drive_path(source)
+    destination = normalize_drive_path(destination)
     src = Path(source).expanduser().resolve()
     if destination_name:
         dst = (Path(destination).expanduser().resolve() / destination_name).resolve()
@@ -524,6 +529,8 @@ def move_directory(source: str = "", destination: str = "", destination_name: st
         return {"ok": False, "status": "failed", "operation": operation,
                 "error": "Destination path is required", "error_code": "invalid_destination"}
 
+    source = normalize_drive_path(source)
+    destination = normalize_drive_path(destination)
     src = Path(source).expanduser().resolve()
     if destination_name:
         dst = (Path(destination).expanduser().resolve() / destination_name).resolve()
@@ -721,32 +728,226 @@ def move_directory(source: str = "", destination: str = "", destination_name: st
                 "source_preserved": src.exists(), "verified": False}
 
 
-def move_file(source: str = "", destination: str = "", overwrite: bool = False, confirmed: bool = False):
-    # Validate source and destination paths
-    src = Path(source).expanduser().resolve()
-    dst = Path(destination).expanduser().resolve()
-
-    # Block traversal and sensitive paths
-    if _is_blocked(src) or _is_blocked(dst):
-        return {"ok": False, "error": "Blocked path"}
-
-    # Check source existence
+def _atomic_move_regular_file(
+    *,
+    operation: str,
+    tool_name: str,
+    src: Path,
+    dst: Path,
+    overwrite: bool,
+    confirmed: bool,
+    allow_case_only_rename: bool = False,
+):
+    if _is_blocked(src) or _is_blocked(dst) or _protected_delete_target_module(src) or _protected_delete_target_module(dst):
+        return {"ok": False, "status": "failed", "operation": operation,
+                "error": "Blocked or protected path", "error_code": "blocked_path",
+                "source": str(src), "destination": str(dst), "verified": False}
     if not src.exists():
-        return {"ok": False, "error": "Source not found"}
+        return {"ok": False, "status": "not_found", "operation": operation,
+                "error": "Source file not found", "error_code": "source_not_found",
+                "source": str(src), "destination": str(dst), "verified": False}
+    if not src.is_file() or src.is_dir():
+        return {"ok": False, "status": "failed", "operation": operation,
+                "error": "Source is not a regular file", "error_code": "invalid_source",
+                "source": str(src), "destination": str(dst), "verified": False}
+    if _is_reparse_or_symlink(src) or _path_chain_has_reparse(src) or _is_reparse_or_symlink(dst) or _path_chain_has_reparse(dst):
+        return {"ok": False, "status": "failed", "operation": operation,
+                "error": "Symbolic links and reparse points are not supported",
+                "error_code": "reparse_point", "source": str(src), "destination": str(dst), "verified": False}
 
-    # Handle destination existence
-    if dst.exists():
-        if dst.is_dir():
-            return {"ok": False, "error": "Destination is a directory"}
-        if not overwrite:
-            return {"ok": False, "status": "destination_exists", "error": "Destination exists"}
-
-    # Ensure destination parent exists
-    dst.parent.mkdir(parents=True, exist_ok=True)
+    case_only_rename = (
+        allow_case_only_rename
+        and os.name == "nt"
+        and os.path.normcase(str(dst)) == os.path.normcase(str(src))
+        and dst.name != src.name
+        and dst.parent == src.parent
+    )
+    if dst == src and not case_only_rename:
+        return {"ok": False, "status": "failed", "operation": operation,
+                "error": "Source and destination are the same path",
+                "error_code": "source_destination_equal",
+                "source": str(src), "destination": str(dst), "verified": False}
 
     try:
-        shutil.move(str(src), str(dst))
-        return {"ok": True, "source": str(src), "destination": str(dst)}
-    except Exception as exc:
-        return {"ok": False, "error": str(exc)}
+        dst.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return {"ok": False, "status": "failed", "operation": operation,
+                "error": str(exc), "error_code": "invalid_destination",
+                "source": str(src), "destination": str(dst), "verified": False}
+
+    source_lock = _canonical_lock_path(src)
+    destination_lock = _canonical_lock_path(dst)
+    staging = None
+    temp_fd = -1
+    try:
+        with _acquire_file_lock(str(source_lock)):
+            if destination_lock == source_lock:
+                dst_lock_ctx = None
+            else:
+                dst_lock_ctx = _acquire_file_lock(str(destination_lock))
+            if dst_lock_ctx is not None:
+                dst_lock_ctx.__enter__()
+            try:
+                if dst.exists() and not case_only_rename:
+                    if dst.is_dir():
+                        return {"ok": False, "status": "destination_conflict",
+                                "operation": operation, "error": "Destination is a directory",
+                                "error_code": "destination_conflict",
+                                "source": str(src), "destination": str(dst), "verified": False}
+                    if not overwrite:
+                        return {"ok": False, "status": "destination_conflict",
+                                "operation": operation, "error": "Destination already exists",
+                                "error_code": "destination_conflict",
+                                "source": str(src), "destination": str(dst), "verified": False}
+                    if not confirmed:
+                        return {"ok": False, "status": "confirmation_required",
+                                "operation": operation, "tool": tool_name,
+                                "error": "Overwrite requires explicit central authorization",
+                                "error_code": "overwrite_confirmation_required",
+                                "source": str(src), "destination": str(dst), "verified": False}
+
+                source_hash_before, source_size = _sha256_and_size(src)
+                if source_hash_before is None:
+                    return {"ok": False, "status": "failed", "operation": operation,
+                            "error": "Source file could not be read",
+                            "error_code": "source_read_failed",
+                            "source": str(src), "destination": str(dst), "verified": False}
+
+                if _same_volume_for_operation(src, dst):
+                    _safe_os_replace(src, dst)
+                else:
+                    temp_fd, staging = tempfile.mkstemp(
+                        dir=str(dst.parent), prefix=f".vesper_{operation}_", suffix=".tmp"
+                    )
+                    os.close(temp_fd)
+                    temp_fd = -1
+                    shutil.copy2(str(src), staging)
+                    staged_hash, staged_size = _sha256_and_size(Path(staging))
+                    if staged_hash != source_hash_before or staged_size != source_size:
+                        _temporary_file_cleanup(staging)
+                        staging = None
+                        return {"ok": False, "status": "failed", "operation": operation,
+                                "error": "Staged file failed verification",
+                                "error_code": "move_verification_failed",
+                                "source": str(src), "destination": str(dst), "verified": False}
+                    _safe_os_replace(staging, dst)
+                    staging = None
+                    _bounded_unlink(src)
+
+                final_hash, final_size = _sha256_and_size(dst)
+                verified = (
+                    dst.is_file()
+                    and final_size == source_size
+                    and final_hash == source_hash_before
+                    and (case_only_rename or not src.exists())
+                )
+                return {
+                    "ok": bool(verified),
+                    "status": "succeeded" if verified else "failed",
+                    "operation": operation,
+                    "source": str(src),
+                    "destination": str(dst),
+                    "bytes_moved": final_size,
+                    "sha256": final_hash,
+                    "verified": bool(verified),
+                }
+            finally:
+                if dst_lock_ctx is not None:
+                    dst_lock_ctx.__exit__(None, None, None)
+    except TimeoutError as exc:
+        _temporary_file_cleanup(staging)
+        return {"ok": False, "status": "failed", "operation": operation,
+                "error": str(exc), "error_code": "lock_timeout",
+                "source": str(src), "destination": str(dst), "verified": False}
+    except (PermissionError, OSError) as exc:
+        _temporary_file_cleanup(staging)
+        return {"ok": False, "status": "failed", "operation": operation,
+                "error": str(exc),
+                "error_code": "permission_denied" if isinstance(exc, PermissionError) else "move_failed",
+                "source": str(src), "destination": str(dst), "verified": False}
+    finally:
+        if temp_fd != -1:
+            try:
+                os.close(temp_fd)
+            except OSError:
+                pass
+        _temporary_file_cleanup(staging)
+
+
+def rename_file(source: str = "", new_name: str = "", overwrite: bool = False, confirmed: bool = False):
+    operation = "rename_file"
+    if not source:
+        return {"ok": False, "status": "failed", "operation": operation,
+                "error": "Source path is required", "error_code": "invalid_source", "verified": False}
+    raw_new_name = str(new_name or "").strip()
+    if not raw_new_name or raw_new_name in {".", ".."} or "\x00" in raw_new_name:
+        return {"ok": False, "status": "failed", "operation": operation,
+                "error": "New name is required", "error_code": "invalid_destination", "verified": False}
+
+    source = normalize_drive_path(source)
+    src = Path(source).expanduser().resolve()
+    try:
+        new_parts = PureWindowsPath(raw_new_name).parts
+    except Exception:
+        return {"ok": False, "status": "failed", "operation": operation,
+                "error": "Invalid new name", "error_code": "invalid_destination",
+                "source": str(src), "verified": False}
+    if ".." in new_parts:
+        return {"ok": False, "status": "failed", "operation": operation,
+                "error": "Path traversal is not allowed in new_name",
+                "error_code": "path_traversal", "source": str(src), "verified": False}
+
+    has_separator = ("/" in raw_new_name) or ("\\" in raw_new_name)
+    if Path(raw_new_name).is_absolute():
+        dst = Path(normalize_drive_path(raw_new_name)).expanduser().resolve()
+    elif has_separator:
+        return {"ok": False, "status": "failed", "operation": operation,
+                "error": "new_name must not contain relative directory separators",
+                "error_code": "invalid_destination", "source": str(src), "verified": False}
+    else:
+        if _validate_windows_path(raw_new_name):
+            return {"ok": False, "status": "failed", "operation": operation,
+                    "error": "Invalid Windows file name", "error_code": "invalid_destination",
+                    "source": str(src), "verified": False}
+        dst = (src.parent / raw_new_name).resolve()
+        if dst.parent != src.parent:
+            return {"ok": False, "status": "failed", "operation": operation,
+                    "error": "Rename target escaped parent directory",
+                    "error_code": "path_traversal", "source": str(src), "verified": False}
+
+    return _atomic_move_regular_file(
+        operation=operation,
+        tool_name="rename_file",
+        src=src,
+        dst=dst,
+        overwrite=bool(overwrite),
+        confirmed=bool(confirmed),
+        allow_case_only_rename=True,
+    )
+
+
+def move_file(source: str = "", destination: str = "", overwrite: bool = False, confirmed: bool = False):
+    operation = "move_file"
+    if not source:
+        return {"ok": False, "status": "failed", "operation": operation,
+                "error": "Source path is required", "error_code": "invalid_source", "verified": False}
+    if not destination:
+        return {"ok": False, "status": "failed", "operation": operation,
+                "error": "Destination path is required", "error_code": "invalid_destination", "verified": False}
+
+    source = normalize_drive_path(source)
+    destination = normalize_drive_path(destination)
+    src = Path(source).expanduser().resolve()
+    raw_dst = Path(destination).expanduser().resolve()
+    dst = (raw_dst / src.name).resolve() if (raw_dst.exists() and raw_dst.is_dir()) else raw_dst
+
+    return _atomic_move_regular_file(
+        operation=operation,
+        tool_name="move_file",
+        src=src,
+        dst=dst,
+        overwrite=bool(overwrite),
+        confirmed=bool(confirmed),
+        allow_case_only_rename=False,
+    )
 

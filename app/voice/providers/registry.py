@@ -10,7 +10,9 @@ Contains:
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import threading
 from dataclasses import asdict
 from pathlib import Path
@@ -22,6 +24,7 @@ from app.core.config import settings
 from app.voice.providers.adapters import (
     EdgeTTSProvider,
     IndicTranscribeProvider,
+    OnlineSTTProvider,
     PiperProvider,
     PocketHindiProvider,
 )
@@ -374,9 +377,10 @@ class TTSProviderRegistry(BaseProviderRegistry[TTSProvider]):
                     if first_exc is None:
                         first_exc = exc
                     logger.warning(
-                        "TTS provider '%s' failed before audio output (%s); "
+                        "TTS provider '%s' failed before audio output (%s: %s); "
                         "trying next routed candidate",
                         provider.name,
+                        type(exc).__name__,
                         exc,
                     )
             assert first_exc is not None
@@ -468,11 +472,61 @@ def build_default_stt_registry(
     *,
     policy: Optional[VoiceRoutingPolicy] = None,
 ) -> STTProviderRegistry:
-    """Create the production STT registry with Indic-Transcribe-Flex."""
+    """Create the production STT registry from ``models/stt/stt_models.json`` or defaults."""
 
     effective_policy = policy or VoiceRoutingPolicy.from_settings()
     registry = STTProviderRegistry(router=HybridVoiceRouter(effective_policy))
+    online_enabled = bool(settings.HYBRID_STT_ONLINE_ENABLED)
+
+    stt_config_path = Path(
+        os.getenv("VESPER_STT_MODELS_FILE", "").strip()
+        or (Path(__file__).resolve().parents[3] / "models" / "stt" / "stt_models.json")
+    )
+
+    if stt_config_path.is_file():
+        try:
+            payload = json.loads(stt_config_path.read_text(encoding="utf-8"))
+            entries = payload.get("stt_providers", []) if isinstance(payload, dict) else []
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                ptype = str(entry.get("type", "")).strip().lower()
+                name = str(entry.get("name", "")).strip()
+                if not ptype or not name:
+                    continue
+                if ptype == "indic-transcribe-flex":
+                    if entry.get("enabled", True):
+                        registry.register(IndicTranscribeProvider(), enabled=True, select_if_none=True)
+                elif ptype == "openai-compatible-stt":
+                    env_flag = str(entry.get("enabled_env", "")).strip()
+                    is_on = (
+                        os.getenv(env_flag, "").strip().lower() in {"1", "true", "yes", "on"}
+                        if env_flag and os.getenv(env_flag) is not None
+                        else online_enabled
+                    )
+                    base_url_env = str(entry.get("base_url_env", "")).strip()
+                    api_key_env = str(entry.get("api_key_env", "")).strip()
+                    model_env = str(entry.get("model_env", "")).strip()
+                    langs = tuple(str(x) for x in (entry.get("languages") or ("en", "hi")))
+                    registry.register(
+                        OnlineSTTProvider(
+                            name=name,
+                            base_url=(os.getenv(base_url_env, "").strip() or None) if base_url_env else None,
+                            api_key=(os.getenv(api_key_env, "").strip() or None) if api_key_env else None,
+                            model=(os.getenv(model_env, "").strip() or entry.get("default_model")) if model_env else entry.get("default_model"),
+                            languages=langs,
+                            mixed_hindi_english=bool(entry.get("mixed_hindi_english", True)),
+                        ),
+                        enabled=is_on,
+                        select_if_none=False,
+                    )
+            if registry.list():
+                return registry
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.warning("Failed to load %s (%s); using built-in defaults", stt_config_path, exc)
+
     registry.register(IndicTranscribeProvider(), enabled=True, select_if_none=True)
+    registry.register(OnlineSTTProvider(), enabled=online_enabled, select_if_none=False)
     return registry
 
 
@@ -482,10 +536,90 @@ def build_default_tts_registry(
     hindi_voice_path: Optional[str | Path] = None,
     policy: Optional[VoiceRoutingPolicy] = None,
 ) -> TTSProviderRegistry:
-    """Create the production TTS registry with Piper, Pocket Hindi, and Edge TTS."""
+    """Create the production TTS registry from ``models/tts/tts_models.json`` or defaults."""
 
     effective_policy = policy or VoiceRoutingPolicy.from_settings()
     registry = TTSProviderRegistry(router=HybridVoiceRouter(effective_policy))
+    online_enabled = bool(settings.HYBRID_TTS_ONLINE_ENABLED)
+
+    tts_config_path = Path(
+        os.getenv("VESPER_TTS_MODELS_FILE", "").strip()
+        or (Path(__file__).resolve().parents[3] / "models" / "tts" / "tts_models.json")
+    )
+
+    # When explicit paths are not overridden by tests and tts_models.json exists,
+    # load TTS providers dynamically from tts_models.json.
+    if english_voice_path is None and hindi_voice_path is None and tts_config_path.is_file():
+        try:
+            payload = json.loads(tts_config_path.read_text(encoding="utf-8"))
+            entries = payload.get("tts_providers", []) if isinstance(payload, dict) else []
+            active_local_en = (
+                str(payload.get("active_local_english", "")).strip()
+                if isinstance(payload, dict)
+                else ""
+            )
+            active_local_hi = (
+                str(payload.get("active_local_hindi", "")).strip()
+                if isinstance(payload, dict)
+                else ""
+            )
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                ptype = str(entry.get("type", "")).strip().lower()
+                name = str(entry.get("name", "")).strip()
+                if not ptype or not name:
+                    continue
+                if ptype == "piper":
+                    if not entry.get("enabled", True):
+                        continue
+                    mpath = Path(str(entry.get("model_path", "")).strip())
+                    lang = str(entry.get("language", "en")).strip()
+                    is_active_local = True
+                    if lang == "en" and active_local_en:
+                        is_active_local = name == active_local_en
+                    elif lang == "hi" and active_local_hi:
+                        is_active_local = name == active_local_hi
+                    if mpath.is_file():
+                        registry.register(
+                            PiperProvider(
+                                name,
+                                mpath,
+                                language=lang,
+                                length_scale=entry.get("length_scale"),
+                            ),
+                            enabled=is_active_local,
+                            select_if_none=is_active_local,
+                        )
+                    else:
+                        logger.warning("Piper model '%s' not found at %s", name, mpath)
+                elif ptype == "pocket-hindi":
+                    if not entry.get("enabled", True):
+                        continue
+                    mdir = str(entry.get("model_dir", "")).strip() or None
+                    registry.register(
+                        PocketHindiProvider(model_dir=mdir),
+                        enabled=True,
+                        select_if_none=False,
+                    )
+                elif ptype == "edge-tts":
+                    env_flag = str(entry.get("enabled_env", "")).strip()
+                    is_on = (
+                        os.getenv(env_flag, "").strip().lower() in {"1", "true", "yes", "on"}
+                        if env_flag and os.getenv(env_flag) is not None
+                        else online_enabled
+                    )
+                    registry.register(
+                        EdgeTTSProvider(),
+                        enabled=is_on,
+                        select_if_none=False,
+                    )
+                    if is_on and effective_policy.mode == VoiceRoutingMode.CLOUD_ALLOWED:
+                        registry.select(name)
+            if registry.list():
+                return registry
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.warning("Failed to load %s (%s); using built-in defaults", tts_config_path, exc)
 
     en_path = Path(english_voice_path or DEFAULT_ENGLISH_PIPER_PATH)
     hi_path = Path(hindi_voice_path or DEFAULT_HINDI_PIPER_PATH)
@@ -514,7 +648,6 @@ def build_default_tts_registry(
         select_if_none=False,
     )
 
-    online_enabled = bool(settings.HYBRID_TTS_ONLINE_ENABLED)
     registry.register(
         EdgeTTSProvider(),
         enabled=online_enabled,

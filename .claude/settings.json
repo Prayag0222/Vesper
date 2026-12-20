@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash",
+      "mcp__duckduckgo__duckduckgo_web_search",
+      "WebFetch(domain:huggingface.co)"
+    ]
+  }
+}

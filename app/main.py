@@ -2,8 +2,10 @@ import re
 import queue
 import threading
 import logging
+import os
 from contextlib import ExitStack
 from pathlib import Path
+from typing import Optional
 import psutil
 
 import webview
@@ -24,13 +26,25 @@ from app.conversation.service import ConversationService
 from app.core.assistant import EdithAssistant
 from app.extensions.registry.manager import ExtensionManager
 from app.extensions.registry.capability_engine import CapabilityDiscoveryEngine
+from app.integrations.manager import IntegrationManager
 from app.memory.service import MemoryService
 from app.memory.manager import MemoryManager
 from app.memory.workers.worker_manager import BackgroundMemoryWorker
 from app.tools.registry import registry as tool_registry, orchestrator as tool_orchestrator
 from app.proactive import ProactiveService, ProactiveWorker
 from app.proactive.service import validate_user_consent_message
+from app.core.auto_updater import default_auto_updater
 from app.core.events import EventType, event_bus
+from app.agents.operative import default_operative
+from app.llm.provider_health import default_provider_health_monitor
+
+# Phase 3 — Internet capabilities (OAuth + Google connectors + skills + MCP)
+from app.integrations.oauth2 import default_oauth_client, default_token_store
+from app.integrations.google_connectors import (
+    gmail_connector, calendar_connector, tasks_connector,
+    ALL_GOOGLE_CONNECTORS,
+)
+from app.extensions.skills import default_marketplace, REGISTRIES as SKILL_REGISTRIES
 
 from app.voice.providers.registry import (
     build_default_stt_registry,
@@ -39,8 +53,64 @@ from app.voice.providers.registry import (
 from app.voice.tts import SpeechChunk, TextToSpeech
 from app.voice_v2.engine import VoiceEngine
 
+from app.agents.dynamic_agent_creator import default_agent_creator
+from app.experience.learning_loop import (
+    default_learning_loop,
+    TurnOutcome,
+)
+
 from app.ui.desktop_window import EdithDesktopWindow
 from app.ui.state_manager import EdithUIController
+
+
+# --------------------------------------------------
+# PRESET CONFIGURATION
+# --------------------------------------------------
+
+def _load_active_preset() -> dict:
+    """Load the active preset from configs/active_preset.json.
+
+    Returns an empty dict if no preset has been initialized (defaults to
+    running everything enabled).
+    """
+    import json
+
+    preset_path = Path("configs/active_preset.json")
+    if not preset_path.is_file():
+        return {}
+    try:
+        return json.loads(preset_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        logger.warning("Could not load active preset: %s", exc)
+        return {}
+
+
+def _agents_enabled_by_preset(preset: dict) -> dict[str, bool]:
+    """Return a mapping of agent_id -> enabled based on preset.
+
+    If no preset is loaded, all agents are enabled.
+    """
+    if not preset:
+        return {
+            "coding_agent": True,
+            "browser_agent": True,
+            "research_agent": True,
+            "system_agent": True,
+            "morning_digest_agent": True,
+        }
+
+    enabled_list = preset.get("enabled_agents", []) or []
+    disabled_list = preset.get("disabled_agents", []) or []
+    all_agents = {
+        "coding_agent", "browser_agent", "research_agent",
+        "system_agent", "morning_digest_agent",
+    }
+    result = {aid: True for aid in all_agents}
+    for aid in enabled_list:
+        result[aid] = True
+    for aid in disabled_list:
+        result[aid] = False
+    return result
 
 
 # --------------------------------------------------
@@ -54,7 +124,7 @@ logging.basicConfig(
 
 logger = logging.getLogger(__name__)
 
-SPEECH_MAX_BUFFER_CHARS = 120
+SPEECH_MAX_BUFFER_CHARS = 240
 
 
 # --------------------------------------------------
@@ -82,7 +152,7 @@ def extract_speech_chunks(buffer: str, final: bool = False):
             buffer,
         )
 
-        if match:
+        if match and (match.end() >= 10 or len(buffer) >= 24):
 
             chunk = buffer[:match.end()].strip()
             buffer = buffer[match.end():]
@@ -537,6 +607,16 @@ def main():
     with ExitStack() as cleanup:
         cleanup.callback(instance_guard.close)
 
+        # Phase 5 — Load active preset configuration.
+        active_preset = _load_active_preset()
+        if active_preset:
+            logger.info(
+                "Phase 5: active preset '%s' (%s)",
+                active_preset.get("id", "unknown"),
+                active_preset.get("name", ""),
+            )
+        agent_enabled = _agents_enabled_by_preset(active_preset)
+
         extension_manager = ExtensionManager(
             str(Path(__file__).resolve().parent / "extensions"),
             str(
@@ -551,16 +631,54 @@ def main():
             permission_manager=tool_orchestrator.permissions,
         )
 
-        edith = EdithAssistant(
-            extension_manager=extension_manager,
-            capability_engine=capability_engine,
+        # Phase 3 — IntegrationManager for internet connectors (Gmail, Calendar, Tasks)
+        # OAuth flow is the host approval gate; registration just binds tools.
+        def _integration_approval_validator(integration_id: str, metadata: Optional[dict] = None) -> bool:
+            return str(integration_id) in {"gmail", "calendar", "tasks"}
+        integration_manager = IntegrationManager(
+            tool_registry,
+            tool_orchestrator,
+            approval_validator=_integration_approval_validator,
         )
+
+        from app.agents.agent import agent_hub
+        from app.agents.router import get_request_router
+        from app.agents.agents_hub import register_all
+        from app.proactive.scheduler import Scheduler, ScheduledTask
+
         model_manager = get_manager()
         # Ensure failover is initialized within the manager context
         model_manager.state.inventory # Accessing inventory to trigger any potential lazy-init if needed
 
         memory = MemoryService()
+
+        edith = EdithAssistant(
+            extension_manager=extension_manager,
+            capability_engine=capability_engine,
+            agent_hub=agent_hub,
+        )
+        edith.tool_orchestrator = tool_orchestrator
+        edith.permission_manager = tool_orchestrator.permissions
         llm = OllamaClient(edith, memory_service=memory)
+
+        register_all(
+            agent_hub,
+            tool_orchestrator,
+            llm=llm,
+            permission_manager=tool_orchestrator.permissions,
+            enabled=True,
+            per_agent_enabled=agent_enabled,
+        )
+
+        # Phase 4 — Dynamic agent creation (asks user before creating new agents).
+        dynamic_agent_creator = default_agent_creator(
+            agent_hub=agent_hub,
+            llm=llm,
+            memory_service=memory,
+        )
+
+        # Phase 4 — Experience learning loop (learns from every turn).
+        learning_loop = default_learning_loop()
         personality = PersonalityManager(structured_memory_service=memory.structured_memory)
 
         memory_manager = MemoryManager(
@@ -582,6 +700,42 @@ def main():
         ))
         proactive_worker.start()
         cleanup.callback(proactive_worker.close)
+
+        # Scheduler for recurring / scheduled autonomous agent tasks.
+        scheduler = Scheduler(agent_hub, interval_seconds=30.0)
+        scheduler.add_task(ScheduledTask(
+            id="morning_digest",
+            name="Morning Digest",
+            description="Daily morning briefing compiled from authorized read-only signals.",
+            schedule="every 24 hours",
+            agent_id="morning_digest_agent",
+            objective="Compile a concise morning briefing from authorized read-only signals.",
+        ))
+        scheduler.start()
+        cleanup.callback(scheduler.close)
+
+        # Phase 3 — Internet capabilities setup
+        # Register Google OAuth connectors (Gmail, Calendar, Tasks).
+        # These appear as tools: gmail_*, calendar_*, tasks_*
+        oauth_client = default_oauth_client()
+        if oauth_client is not None:
+            for connector in ALL_GOOGLE_CONNECTORS:
+                result = integration_manager.register(connector)
+                if result.get("ok"):
+                    logger.info("Phase 3: registered integration %s with %d operations",
+                                connector.integration_id, len(result.get("operations", [])))
+                else:
+                    logger.warning("Phase 3: failed to register %s: %s",
+                                   connector.integration_id, result.get("error"))
+        else:
+            logger.warning("Phase 3: Google OAuth not configured. Add GOOGLE_CLIENT_ID and "
+                           "GOOGLE_CLIENT_SECRET to .env to enable Gmail/Calendar/Tasks.")
+
+        # Skills marketplace ready for importing skills from registries.
+        marketplace = default_marketplace()
+        installed = marketplace.list_installed()
+        logger.info("Phase 3: skills marketplace ready (%d installed skills, %d registries)",
+                    len(installed), len(SKILL_REGISTRIES))
 
         conversation = ConversationService(
             memory,
@@ -642,6 +796,44 @@ def main():
         lifecycle.start()
         tray.start()
 
+        # Phase 6 — Provider health monitor (self-healing, observe-only by default).
+        health_monitor = default_provider_health_monitor(
+            auto_failover=bool(
+                active_preset.get("enable_auto_failover", False)
+                or os.environ.get("VESPER_AUTO_FAILOVER", "").lower()
+                in {"1", "true", "yes"}
+            ),
+        )
+        logger.info(
+            "Phase 6: provider health monitor started (auto_failover=%s)",
+            health_monitor.auto_failover,
+        )
+
+        # Phase 5 — Auto-update check (opt-in, fail-closed, non-blocking).
+        if active_preset.get("enable_auto_update", False) or os.environ.get(
+            "VESPER_AUTO_UPDATE", ""
+        ).lower() in {"1", "true", "yes"}:
+            updater = default_auto_updater()
+
+            def _check_update():
+                try:
+                    info = updater.check_for_update(force=True)
+                    if info.available and info.download_url:
+                        logger.info(
+                            "Phase 5: update available %s -> %s",
+                            info.current_version,
+                            info.latest_version,
+                        )
+                    elif info.error:
+                        logger.debug("Phase 5: update check skipped: %s", info.error)
+                except Exception:
+                    logger.exception("Phase 5: auto-update check failed")
+
+            update_thread = threading.Thread(
+                target=_check_update, name="EDITH-Auto-Updater", daemon=True
+            )
+            update_thread.start()
+
         # ----------------------------------------------
         # STARTUP STATUS
         # ----------------------------------------------
@@ -688,6 +880,18 @@ def main():
                 system_monitor_thread.join(timeout=3)
 
         cleanup.callback(stop_system_monitor)
+
+        # Phase 6 — Continuous Operative Agent (watches events, proposes actions).
+        operative = default_operative(
+            watch_dirs=[
+                str(Path.home() / "Documents"),
+                str(Path.home() / "Desktop"),
+            ],
+            poll_interval_seconds=15.0,
+            enabled=bool(active_preset.get("enable_operative", True)),
+        )
+        operative.start()
+        cleanup.callback(operative.close)
 
         # ----------------------------------------------
         # START ASSISTANT THREAD

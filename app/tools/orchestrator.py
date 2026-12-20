@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import math
@@ -405,12 +406,32 @@ class ToolOrchestrator:
         reject_match = re.match(r"^(?:reject|cancel|no)\s+([A-Za-z0-9_-]+)$", query, re.I)
         if reject_match:
             return self.permissions.reject(reject_match.group(1))
+        if re.fullmatch(r"(?:confirm|yes|approve)", query, re.I):
+            latest_id = self._latest_pending_id()
+            if latest_id:
+                return self.confirm(latest_id)
+        if re.fullmatch(r"(?:reject|cancel|no)", query, re.I):
+            latest_id = self._latest_pending_id()
+            if latest_id:
+                return self.permissions.reject(latest_id)
         for spec in self.registry.all():
             if spec.risk == "blocked" and any(
                 token and token in low for token in (spec.name.split("_") + list(spec.keywords))
             ):
                 return self.execute(spec.name, {}, provider="fast_route")
         return {"ok": False, "status": "unhandled", "error": f"No fast route found for '{query}'"}
+
+    def _latest_pending_id(self) -> Optional[str]:
+        pending = getattr(self.permissions, "_pending", None)
+        if not isinstance(pending, dict):
+            return None
+        lock = getattr(self.permissions, "_lock", None)
+        if lock is not None:
+            with lock:
+                keys = list(pending.keys())
+        else:
+            keys = list(pending.keys())
+        return keys[-1] if keys else None
 
     def confirm(self, confirmation_id: str, *,
                 origin: str = PermissionManager.LOCAL_INTERACTIVE,
@@ -449,9 +470,19 @@ class ToolOrchestrator:
             return self._failure("denied", "authorization_policy_error", "Authorization policy evaluation failed")
         if decision not in {"allow", "confirm"}:
             return self._failure("denied", "confirmation_stale", "This action is no longer authorized")
-        if request["name"] in {"write_file", "create_file", "read_file", "inspect_file",
-                               "extract_pdf_text", "delete_directory", "delete_file"}:
-            args["confirmed"] = True
+        if request["name"] in {
+            "write_file", "create_file", "read_file", "inspect_file",
+            "extract_pdf_text", "delete_directory", "delete_file",
+            "rename_file", "move_file", "copy_file", "copy_directory",
+            "move_directory", "replace_text", "insert_text_at_line",
+            "insert_text_at_offset", "replace_text_range",
+        }:
+            handler_params = inspect.signature(spec.handler).parameters
+            if "confirmed" in handler_params or any(
+                param.kind == inspect.Parameter.VAR_KEYWORD
+                for param in handler_params.values()
+            ):
+                args["confirmed"] = True
         call_id = request.get("call_id") or str(uuid.uuid4())
         started = time.perf_counter()
         try:

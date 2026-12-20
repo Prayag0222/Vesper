@@ -11,10 +11,13 @@ Contains:
 from __future__ import annotations
 
 import importlib
+import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Iterable, Optional, Tuple
 
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 from app.core.config import settings
 from app.voice.providers.contracts import (
@@ -107,6 +110,125 @@ class IndicTranscribeProvider(STTProvider):
         }
 
 
+class OnlineSTTProvider(STTProvider):
+    """Cloud OpenAI-compatible STT adapter (e.g. Groq Whisper), gated on ``HYBRID_STT_ONLINE_ENABLED``."""
+
+    def __init__(
+        self,
+        name: str = "groq-whisper",
+        *,
+        base_url: Optional[str] = None,
+        api_key: Optional[str] = None,
+        model: Optional[str] = None,
+        languages: tuple[str, ...] = ("en", "hi"),
+        mixed_hindi_english: bool = True,
+    ) -> None:
+        self.name = name
+        self._base_url_override = base_url
+        self._api_key_override = api_key
+        self._model_override = model
+        self.capabilities = STTCapabilities(
+            languages=languages,
+            streaming=False,
+            offline=False,
+            mixed_hindi_english=mixed_hindi_english,
+            model_name=model or settings.ONLINE_STT_MODEL,
+            device="cloud",
+            compute_type="api",
+        )
+
+    def _resolved_config(self) -> tuple[str, str, str]:
+        base_url = (
+            self._base_url_override
+            if self._base_url_override is not None
+            else settings.ONLINE_STT_API_BASE_URL
+        ).strip().rstrip("/")
+        api_key = (
+            self._api_key_override
+            if self._api_key_override is not None
+            else settings.ONLINE_STT_API_KEY
+        ).strip()
+        model = (
+            self._model_override
+            if self._model_override is not None
+            else settings.ONLINE_STT_MODEL
+        ).strip() or "whisper-large-v3-turbo"
+        return base_url, api_key, model
+
+    def is_available(self) -> bool:
+        if (getattr(settings, "VOICE_ROUTING_MODE", "") or "").strip().lower() == "offline-only":
+            return False
+        if not settings.HYBRID_STT_ONLINE_ENABLED:
+            return False
+        base_url, api_key, _ = self._resolved_config()
+        return bool(api_key and base_url.startswith(("http://", "https://")))
+
+    def health_check(self) -> Dict[str, Any]:
+        base_url, api_key, model = self._resolved_config()
+        return {
+            "provider": self.name,
+            "available": self.is_available(),
+            "online_enabled": settings.HYBRID_STT_ONLINE_ENABLED,
+            "model": model,
+            "base_url_configured": base_url.startswith(("http://", "https://")),
+            "api_key_configured": bool(api_key),
+            "timeout_seconds": settings.ONLINE_STT_TIMEOUT_SECONDS,
+            "offline": self.capabilities.offline,
+        }
+
+    def transcribe(
+        self,
+        audio: np.ndarray,
+        *,
+        language: Optional[str] = None,
+        mode: Optional[str] = None,
+    ) -> dict:
+        del mode
+        if (getattr(settings, "VOICE_ROUTING_MODE", "") or "").strip().lower() == "offline-only":
+            raise RuntimeError("Cloud STT is blocked in offline-only mode")
+
+        import io
+        import time
+        import httpx
+        import soundfile as sf
+
+        base_url, api_key, model = self._resolved_config()
+        if not (api_key and base_url.startswith(("http://", "https://"))):
+            raise RuntimeError("Cloud STT is not configured (missing API key or base URL)")
+
+        arr = np.asarray(audio, dtype=np.float32).reshape(-1)
+        buf = io.BytesIO()
+        sf.write(buf, arr, 16000, format="WAV", subtype="PCM_16")
+        buf.seek(0)
+
+        data: Dict[str, str] = {"model": model, "response_format": "verbose_json"}
+        if language and language.lower() in {"en", "hi"}:
+            data["language"] = language.lower()
+
+        started = time.perf_counter()
+        resp = httpx.post(
+            f"{base_url}/audio/transcriptions",
+            headers={"Authorization": f"Bearer {api_key}"},
+            data=data,
+            files={"file": ("audio.wav", buf.getvalue(), "audio/wav")},
+            timeout=settings.ONLINE_STT_TIMEOUT_SECONDS,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        elapsed = time.perf_counter() - started
+        text = str(payload.get("text", "")).strip()
+        return {
+            "text": text,
+            "language": payload.get("language") or language or "en",
+            "model": model,
+            "device": "cloud",
+            "processing_seconds": elapsed,
+        }
+
+    def close(self) -> None:
+        return None
+
+
 # ---------------------------------------------------------------------------
 # TTS Adapters
 # ---------------------------------------------------------------------------
@@ -122,6 +244,7 @@ class PiperProvider(TTSProvider):
         *,
         language: str,
         use_cuda: bool = False,
+        length_scale: Optional[float] = None,
     ) -> None:
         self.name = name
         self.model_path = Path(model_path)
@@ -130,6 +253,7 @@ class PiperProvider(TTSProvider):
 
         self._voice: Optional[PiperVoice] = None
         self._use_cuda = bool(use_cuda)
+        self._length_scale = length_scale
         self.capabilities = TTSCapabilities(
             languages=(language,),
             streaming=True,
@@ -175,7 +299,25 @@ class PiperProvider(TTSProvider):
     ) -> Iterable[Tuple[np.ndarray, int]]:
         voice = self._ensure_loaded()
         source_rate = self._sample_rate or int(voice.config.sample_rate)
-        for chunk in voice.synthesize(text):
+        length_scale = (
+            float(self._length_scale)
+            if self._length_scale is not None
+            else float(getattr(settings, "PIPER_TTS_LENGTH_SCALE", 1.15))
+        )
+        syn_config = None
+        try:
+            from piper.config import SynthesisConfig
+
+            syn_config = SynthesisConfig(length_scale=length_scale)
+        except Exception:
+            syn_config = None
+
+        chunks = (
+            voice.synthesize(text, syn_config=syn_config)
+            if syn_config is not None
+            else voice.synthesize(text)
+        )
+        for chunk in chunks:
             audio = chunk.audio_float_array
             if not isinstance(audio, np.ndarray):
                 audio = np.asarray(audio, dtype=np.float32)
@@ -299,7 +441,8 @@ class EdgeTTSProvider(TTSProvider):
             return False
         try:
             self._ensure_module()
-        except Exception:
+        except Exception as exc:
+            logger.warning("EdgeTTSProvider unavailable: %s", exc)
             return False
         return True
 
@@ -328,6 +471,7 @@ class EdgeTTSProvider(TTSProvider):
         if (getattr(settings, "VOICE_ROUTING_MODE", "") or "").strip().lower() == "offline-only":
             raise RuntimeError("Cloud TTS is blocked in offline-only mode")
         import asyncio
+        import io
         import tempfile
         import soundfile as sf
 
@@ -338,8 +482,11 @@ class EdgeTTSProvider(TTSProvider):
             else settings.ONLINE_TTS_ENGLISH_VOICE
         )
 
+        rate = str(getattr(settings, "ONLINE_TTS_RATE", "-10%") or "+0%").strip()
+        pitch = str(getattr(settings, "ONLINE_TTS_PITCH", "-2Hz") or "+0Hz").strip()
+
         async def collect() -> bytes:
-            communicate = edge_tts.Communicate(text, voice)
+            communicate = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch)
             mp3 = bytearray()
             async for message in communicate.stream():
                 if message.get("type") == "audio":
@@ -355,20 +502,26 @@ class EdgeTTSProvider(TTSProvider):
         if not mp3_data:
             return
 
-        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
-            tmp.write(mp3_data)
-            mp3_path = tmp.name
         try:
-            audio, source_rate = sf.read(mp3_path, dtype="float32", always_2d=False)
-            if audio.ndim != 1:
-                audio = audio.mean(axis=1)
-            audio = np.ascontiguousarray(audio, dtype=np.float32)
-            yield audio, int(source_rate)
-        finally:
+            audio, source_rate = sf.read(
+                io.BytesIO(mp3_data), dtype="float32", always_2d=False
+            )
+        except Exception:
+            with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
+                tmp.write(mp3_data)
+                mp3_path = tmp.name
             try:
-                Path(mp3_path).unlink()
-            except Exception:
-                pass
+                audio, source_rate = sf.read(mp3_path, dtype="float32", always_2d=False)
+            finally:
+                try:
+                    Path(mp3_path).unlink()
+                except Exception:
+                    pass
+
+        if audio.ndim != 1:
+            audio = audio.mean(axis=1)
+        audio = np.ascontiguousarray(audio, dtype=np.float32)
+        yield audio, int(source_rate)
 
     @staticmethod
     def _contains_hindi(text: str) -> bool:

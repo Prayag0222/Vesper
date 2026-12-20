@@ -7,6 +7,7 @@ This folder contains only active, authoritative documentation explaining how VES
 ## Start Here
 
 - [VESPER Authoritative Baseline](./VESPER_BASELINE.md) — High-level overview of what VESPER is, entry points, voice pipeline & hybrid routing, memory, LLM, tools, environment variables, testing, benchmarks, and verification gaps.
+- [System Maps & Debug Guides](./system-maps/README.md) — End-to-end flow diagrams, file-to-file connection tables, and manual debug checklists for [Voice](./system-maps/voice-system-map.md), [Memory](./system-maps/memory-system-map.md), [LLM Brain](./system-maps/llm-brain-map.md), and [Tools & Orchestra](./system-maps/tools-system-map.md).
 - [Production Readiness Program](./architecture/production-readiness/README.md) — Defect register, acceptance matrix, architecture map, and phase 1 & 2 verification reports/benchmarks.
 
 ---

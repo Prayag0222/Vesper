@@ -243,5 +243,123 @@ def _descriptor_reachable(descriptor):
     return bool(descriptor and descriptor.reachable)
 
 
+class DynamicModelFileAndToolsTests(unittest.TestCase):
+    def test_loads_models_from_directory_and_resolves_env_keys(self):
+        import os
+        import tempfile
+        from pathlib import Path
+
+        state = RuntimeStateManager()
+        with mock.patch.object(ModelManager, "refresh_inventory", return_value={}), mock.patch.object(
+            ModelManager, "_select_default"
+        ):
+            manager = ModelManager(state, allow_injected_state=True)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            config_file = Path(tmpdir) / "custom_models.json"
+            config_file.write_text(
+                json.dumps(
+                    {
+                        "models": [
+                            {
+                                "provider": "ollama",
+                                "model": "qwen2.5:7b",
+                                "display_name": "Qwen 2.5 7B (Local)",
+                                "local": True,
+                                "capabilities": {"coding": True, "tool_calling": True},
+                            },
+                            {
+                                "provider": "openrouter",
+                                "model": "deepseek/deepseek-chat",
+                                "local": False,
+                                "base_url_env": "TEST_OR_URL",
+                                "api_key_env": "TEST_OR_KEY",
+                            },
+                            {
+                                "provider": "anthropic",
+                                "model": "claude-sonnet",
+                                "local": False,
+                                "base_url_env": "MISSING_URL",
+                                "api_key_env": "MISSING_KEY",
+                            },
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "VESPER_MODELS_DIR": tmpdir,
+                    "TEST_OR_URL": "https://openrouter.ai/api/v1",
+                    "TEST_OR_KEY": "sk-test-123",
+                },
+                clear=False,
+            ), mock.patch("app.llm.model_manager.settings") as mock_settings:
+                mock_settings.OLLAMA_MODEL = ""
+                mock_settings.ONLINE_API_BASE_URL = ""
+                mock_settings.ONLINE_API_KEY = ""
+                mock_settings.ONLINE_MODEL = ""
+                mock_settings.GEMINI_API_KEY = ""
+                mock_settings.GEMINI_MODEL = ""
+                manager._discover_inventory()
+
+        self.assertIsNotNone(state.get("ollama:qwen2.5:7b"))
+        self.assertEqual(state.get("ollama:qwen2.5:7b").metadata_source, "file:custom_models.json")
+        self.assertIsNotNone(state.get("openrouter:deepseek/deepseek-chat"))
+        self.assertIsNone(state.get("anthropic:claude-sonnet"))
+        from app.llm.model_catalog import model_catalog
+        self.assertTrue(model_catalog.get_capabilities("ollama:qwen2.5:7b").coding)
+
+    def test_model_tools_registered_and_executable_via_orchestrator(self):
+        from app.tools.registry import orchestrator
+
+        fake_mgr = mock.MagicMock()
+        fake_mgr.state.active = ModelDescriptor(
+            provider="ollama",
+            model="edith:latest",
+            display_name="EDITH Local (Ollama)",
+            local=True,
+            runtime="ollama",
+        )
+        fake_mgr.active_model_name.return_value = "edith:latest"
+        fake_mgr.describe_active.return_value = "I'm running edith:latest via ollama, running locally."
+        fake_mgr.describe_available.return_value = "Configured models: edith:latest. Currently active: edith:latest."
+        fake_mgr.describe_runtime.return_value = {
+            "models": [
+                {
+                    "key": "ollama:edith:latest",
+                    "provider": "ollama",
+                    "model": "edith:latest",
+                    "display_name": "EDITH Local (Ollama)",
+                    "local": True,
+                    "configured": True,
+                    "reachable": True,
+                    "installed": True,
+                    "metadata_source": "file:models.json",
+                    "capabilities": {},
+                }
+            ]
+        }
+        fake_mgr.switch.return_value = {
+            "ok": True,
+            "stage": "complete",
+            "message": "Switched to edith:latest.",
+        }
+
+        with mock.patch("app.tools.model_tools.get_manager", return_value=fake_mgr):
+            res_active = orchestrator.execute("get_active_model", {})
+            self.assertTrue(res_active["ok"])
+            self.assertEqual(res_active["active_model"], "edith:latest")
+
+            res_list = orchestrator.execute("list_available_models", {"refresh": False})
+            self.assertTrue(res_list["ok"])
+            self.assertEqual(len(res_list["models"]), 1)
+
+            res_switch = orchestrator.execute("switch_model", {"target": "edith:latest"})
+            self.assertTrue(res_switch["ok"])
+            fake_mgr.switch.assert_called_once_with("edith:latest")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -17,6 +17,7 @@ This module deliberately performs NO automatic fallback.
 
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -24,6 +25,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import replace
+from pathlib import Path
 
 from app.core.config import settings
 from app.core.runtime_state import (
@@ -165,6 +167,97 @@ class ModelManager:
             )
             register(descriptor)
 
+        self._load_models_from_directory(register, provider_manager, model_catalog)
+
+    def _load_models_from_directory(self, register, provider_manager, model_catalog) -> None:
+        """Load dynamic model definitions from ``models/llm/*.json``.
+
+        Model files store only metadata and ``.env`` variable names (never raw
+        API keys). Only models whose required credentials exist in the
+        environment (or local models) are registered as configured.
+        """
+
+        raw_dir = os.getenv("VESPER_MODELS_DIR", "").strip()
+        models_dir = (
+            Path(raw_dir)
+            if raw_dir
+            else Path(__file__).resolve().parents[2] / "models" / "llm"
+        )
+        if not models_dir.is_dir():
+            return
+
+        for json_path in sorted(models_dir.glob("*.json")):
+            try:
+                payload = json.loads(json_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                logger.warning("Skipping invalid model config %s: %s", json_path, exc)
+                continue
+
+            entries = payload.get("models", []) if isinstance(payload, dict) else payload
+            if not isinstance(entries, list):
+                continue
+
+            for entry in entries:
+                if not isinstance(entry, dict) or not entry.get("enabled", True):
+                    continue
+                provider = str(entry.get("provider", "")).strip().lower()
+                model = str(entry.get("model", "")).strip()
+                if not provider or not model:
+                    continue
+
+                local = bool(entry.get("local", provider == "ollama"))
+                runtime = str(
+                    entry.get("runtime")
+                    or ("ollama" if local else ("gemini-api" if provider == "gemini" else "openai-compatible"))
+                ).strip()
+                display_name = str(
+                    entry.get("display_name")
+                    or f"{model} ({'local' if local else provider})"
+                ).strip()
+
+                base_url = ""
+                if not local:
+                    api_key_env = str(entry.get("api_key_env", "")).strip()
+                    if not api_key_env:
+                        api_key_env = "GEMINI_API_KEY" if provider == "gemini" else "ONLINE_API_KEY"
+                    api_key = os.getenv(api_key_env, "").strip()
+                    if not api_key:
+                        continue
+                    if runtime != "gemini-api":
+                        base_url_env = str(entry.get("base_url_env", "")).strip() or "ONLINE_API_BASE_URL"
+                        base_url = os.getenv(base_url_env, "").strip()
+                        if not base_url:
+                            continue
+
+                provider_manager.register_provider(provider, base_url=base_url)
+                if not local:
+                    provider_manager.configure_provider(
+                        provider,
+                        {
+                            "base_url": base_url,
+                            "credentials": {"api_key": api_key},
+                        },
+                    )
+                if not provider_manager.is_provider_enabled(provider):
+                    continue
+
+                descriptor = ModelDescriptor(
+                    provider=provider,
+                    model=model,
+                    display_name=display_name,
+                    local=local,
+                    runtime=runtime,
+                    context_capacity=entry.get("context_capacity"),
+                    modalities=tuple(entry.get("modalities") or ()),
+                    metadata_source=f"file:{json_path.name}",
+                )
+                register(descriptor)
+                caps = entry.get("capabilities")
+                if isinstance(caps, dict) and caps:
+                    model_catalog.register_model_capabilities(
+                        descriptor.key, {"advertised": caps}
+                    )
+
     def refresh_inventory(self, *, force: bool = False) -> dict:
         """Refresh provider discovery without changing the active route.
 
@@ -237,11 +330,14 @@ class ModelManager:
             ("groq", settings.ONLINE_API_KEY, (settings.ONLINE_API_BASE_URL.rstrip("/") + "/models") if settings.ONLINE_API_BASE_URL.strip() else "", {"Authorization": f"Bearer {settings.ONLINE_API_KEY}"}),
             ("gemini", settings.GEMINI_API_KEY, "https://generativelanguage.googleapis.com/v1beta/models", {"x-goog-api-key": settings.GEMINI_API_KEY}),
         ):
-            if not key.strip() or not url:
+            if not key.strip() or not url or not url.startswith(("http://", "https://")):
                 continue
             try:
                 request = urllib.request.Request(url, headers=headers, method="GET")
-                timeout = settings.ONLINE_TIMEOUT_SECONDS if provider == "groq" else settings.GEMINI_TIMEOUT_SECONDS
+                timeout = min(
+                    4,
+                    settings.ONLINE_TIMEOUT_SECONDS if provider == "groq" else settings.GEMINI_TIMEOUT_SECONDS,
+                )
                 with urllib.request.urlopen(request, timeout=timeout) as response:
                     payload = json.loads(response.read().decode("utf-8"))
                 rows = payload.get("data", []) if provider == "groq" else payload.get("models", [])
@@ -393,25 +489,28 @@ class ModelManager:
         # Endpoint answered, but the requested tag is not present locally.
         return True, False
 
-    def _probe_groq(self) -> bool:
-        """Credential check plus a minimal models listing request.
+    def _probe_openai_compatible(self, descriptor: ModelDescriptor) -> bool:
+        """Probe any OpenAI-compatible cloud endpoint using configured credentials."""
 
-        A 401/403 means the credentials are present but not *authenticated*;
-        only a successful listing sets `authenticated`. Any 2xx also implies the
-        provider is reachable. Cloud probes never set `installed`.
-        """
+        from app.llm.provider_manager import provider_manager
 
-        if not (
-            settings.ONLINE_API_BASE_URL.strip()
-            and settings.ONLINE_API_KEY.strip()
-            and settings.ONLINE_MODEL.strip()
-        ):
+        cfg = provider_manager.get_provider(descriptor.provider)
+        base_url = (cfg.base_url if cfg and cfg.base_url else settings.ONLINE_API_BASE_URL).strip()
+        api_key = (
+            str(cfg.credentials.get("api_key", "")).strip()
+            if cfg and cfg.credentials
+            else ""
+        ) or settings.ONLINE_API_KEY.strip()
+
+        if not (base_url and api_key):
             return False
-        url = settings.ONLINE_API_BASE_URL.strip().rstrip("/") + "/models"
+        url = base_url.rstrip("/") + "/models"
+        if not url.startswith(("http://", "https://")):
+            return False
         request = urllib.request.Request(
             url,
             headers={
-                "Authorization": f"Bearer {settings.ONLINE_API_KEY}",
+                "Authorization": f"Bearer {api_key}",
                 "User-Agent": "VESPER/1.0",
             },
             method="GET",
@@ -420,37 +519,50 @@ class ModelManager:
         reachable = False
         error = None
         try:
-            with urllib.request.urlopen(request, timeout=settings.ONLINE_TIMEOUT_SECONDS):
+            with urllib.request.urlopen(request, timeout=min(4, settings.ONLINE_TIMEOUT_SECONDS)):
                 authenticated = True
                 reachable = True
         except urllib.error.HTTPError as exc:
-            # Endpoint answered but rejected the credential or mapping.
             reachable = True
             error = f"HTTP {exc.code}"
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             error = type(exc).__name__
         self.state.note_probe_result(
-            "groq",
-            f"groq:{settings.ONLINE_MODEL.strip()}",
+            descriptor.provider,
+            descriptor.key,
             reachable=reachable,
             authenticated=authenticated,
             error=error,
         )
         return reachable and authenticated
 
-    def _probe_gemini(self) -> bool:
+    def _probe_groq(self) -> bool:
+        """Backward-compatible wrapper for probing the default Groq model."""
+
+        model = settings.ONLINE_MODEL.strip()
+        if not model:
+            return False
+        descriptor = self.state.get(f"groq:{model}") or ModelDescriptor(
+            provider="groq",
+            model=model,
+            display_name=f"{model} (Groq)",
+            local=False,
+            runtime="openai-compatible",
+        )
+        return self._probe_openai_compatible(descriptor)
+
+    def _probe_gemini(self, model: str | None = None, api_key: str | None = None) -> bool:
         """Credential check plus a minimal models listing request."""
 
-        if not (
-            settings.GEMINI_API_KEY.strip()
-            and settings.GEMINI_MODEL.strip()
-        ):
+        target_model = (model or settings.GEMINI_MODEL).strip()
+        key = (api_key or settings.GEMINI_API_KEY).strip()
+        if not (key and target_model):
             return False
         url = "https://generativelanguage.googleapis.com/v1beta/models"
         request = urllib.request.Request(
             url,
             headers={
-                "x-goog-api-key": settings.GEMINI_API_KEY,
+                "x-goog-api-key": key,
                 "User-Agent": "VESPER/1.0",
             },
             method="GET",
@@ -459,7 +571,7 @@ class ModelManager:
         reachable = False
         error = None
         try:
-            with urllib.request.urlopen(request, timeout=settings.GEMINI_TIMEOUT_SECONDS):
+            with urllib.request.urlopen(request, timeout=min(4, settings.GEMINI_TIMEOUT_SECONDS)):
                 authenticated = True
                 reachable = True
         except urllib.error.HTTPError as exc:
@@ -469,7 +581,7 @@ class ModelManager:
             error = type(exc).__name__
         self.state.note_probe_result(
             "gemini",
-            f"gemini:{settings.GEMINI_MODEL.strip()}",
+            f"gemini:{target_model}",
             reachable=reachable,
             authenticated=authenticated,
             error=error,
@@ -477,12 +589,7 @@ class ModelManager:
         return reachable and authenticated
 
     def is_available(self, descriptor: ModelDescriptor, *, fresh: bool = True) -> bool:
-        """Verify that *descriptor* can actually serve a request right now.
-
-        Reachability is compared against the authoritative inventory entry, and
-        cached for a few seconds only for repeated reporting calls
-        (`fresh=False`), so a model switch never trusts a stale probe.
-        """
+        """Verify that *descriptor* can actually serve a request right now."""
 
         key = descriptor.key
         now = time.time()
@@ -491,12 +598,20 @@ class ModelManager:
             if cached and now - cached[0] < self._probe_ttl_seconds:
                 return cached[1]
 
-        if descriptor.provider == "ollama":
+        if descriptor.local or descriptor.runtime == "ollama" or descriptor.provider == "ollama":
             ok = self._probe_ollama(descriptor.model)
-        elif descriptor.provider == "groq":
-            ok = self._probe_groq()
-        elif descriptor.provider == "gemini":
-            ok = self._probe_gemini()
+        elif descriptor.runtime == "gemini-api" or descriptor.provider == "gemini":
+            from app.llm.provider_manager import provider_manager
+
+            cfg = provider_manager.get_provider(descriptor.provider)
+            api_key = (
+                str(cfg.credentials.get("api_key", "")).strip()
+                if cfg and cfg.credentials
+                else ""
+            ) or None
+            ok = self._probe_gemini(descriptor.model, api_key=api_key)
+        elif descriptor.runtime == "openai-compatible" or descriptor.provider == "groq":
+            ok = self._probe_openai_compatible(descriptor)
         else:
             ok = False
 

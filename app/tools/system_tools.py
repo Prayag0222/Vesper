@@ -1,17 +1,25 @@
 import ctypes
 import ctypes.wintypes
 import datetime
+import ipaddress
+import json
 import logging
 import os
 import shutil
 import subprocess
 import urllib.parse
+import urllib.request
 import webbrowser
 import importlib
 import threading
 import shlex
 import time
-from app.tools.app_discovery import resolve_application, application_registry
+from urllib.parse import urlsplit, urlunsplit
+from app.tools.app_discovery import (
+    resolve_application,
+    application_registry,
+    disambiguate_application_matches,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +83,42 @@ def get_active_window_title():
         return ""
 
 
+def _focus_window_for_pids(pids: set[int]):
+    if os.name != "nt" or not pids:
+        return None
+    try:
+        user32 = ctypes.windll.user32
+        get_pid = user32.GetWindowThreadProcessId
+        get_pid.argtypes = [ctypes.wintypes.HWND, ctypes.POINTER(ctypes.wintypes.DWORD)]
+        get_pid.restype = ctypes.wintypes.DWORD
+        callback_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+        matches = []
+
+        def visit(hwnd, _):
+            if user32.IsWindowVisible(hwnd):
+                pid = ctypes.wintypes.DWORD()
+                get_pid(hwnd, ctypes.byref(pid))
+                if pid.value in pids:
+                    length = user32.GetWindowTextLengthW(hwnd)
+                    if length > 0:
+                        matches.append(int(hwnd))
+                        return False
+            return True
+
+        user32.EnumWindows(callback_type(visit), 0)
+        if not matches:
+            return None
+        hwnd = matches[0]
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        else:
+            user32.ShowWindow(hwnd, 5)  # SW_SHOW
+        user32.SetForegroundWindow(hwnd)
+        return hwnd
+    except Exception:
+        return None
+
+
 def open_application(app_name: str):
     raw_name = str(app_name).strip()
     name = raw_name.lower()
@@ -83,28 +127,31 @@ def open_application(app_name: str):
         return _safe_dict(False, error="Application name is required")
 
     outcome = application_registry.resolve(raw_name)
+    resolved_app = outcome.application
     if outcome.status == "ambiguous":
-        matches = [
-            {"name": item.application.name, "executable": item.application.executable,
-             "source": item.application.source}
-            for item in outcome.matches
-        ]
-        return _safe_dict(False, status="ambiguous", app=name,
-                          error="Application name is ambiguous",
-                          reason=outcome.reason, matches=matches)
-    if outcome.status != "resolved" or outcome.application is None:
+        disambiguated = disambiguate_application_matches(raw_name, outcome.matches)
+        if disambiguated is not None:
+            resolved_app = disambiguated
+        else:
+            matches = [
+                {"name": item.application.name, "executable": item.application.executable,
+                 "source": item.application.source}
+                for item in outcome.matches
+            ]
+            return _safe_dict(False, status="ambiguous", app=name,
+                              error="Application name is ambiguous",
+                              reason=outcome.reason, matches=matches)
+    elif outcome.status != "resolved" or resolved_app is None:
         return _safe_dict(False, status="not_found", app=name,
                           error=f"Application '{raw_name}' was not found via dynamic discovery",
                           reason=outcome.reason)
 
-    resolved_app = outcome.application
     executable = os.path.normpath(os.path.expandvars(resolved_app.executable))
     if not os.path.isfile(executable) or not executable.lower().endswith((".exe", ".bat", ".cmd", ".com")):
         return _safe_dict(False, status="invalid_executable", app=name,
                           error="Resolved executable is missing or invalid",
                           executable=executable)
 
-    process_name = os.path.splitext(os.path.basename(executable))[0].lower()
     running = []
     if resolved_app.source != "packaged":
         try:
@@ -125,9 +172,10 @@ def open_application(app_name: str):
         except Exception:
             pass
     if running:
+        focused_hwnd = _focus_window_for_pids({row["pid"] for row in running})
         return _safe_dict(True, status="already_running", app=name,
                           executable=executable, processes=running,
-                          already_running=True)
+                          focused_hwnd=focused_hwnd, already_running=True)
 
     try:
         arguments = shlex.split(resolved_app.arguments, posix=False) if resolved_app.arguments else []
@@ -140,6 +188,23 @@ def open_application(app_name: str):
             creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
         )
         pid = int(process.pid)
+        if resolved_app.source == "packaged":
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline:
+                code = process.poll()
+                if code is not None:
+                    if code in (0, 1):
+                        return _safe_dict(True, status="launched", app=name,
+                                          executable=executable, arguments=resolved_app.arguments,
+                                          pid=pid, packaged=True, already_running=False)
+                    return _safe_dict(False, status="launch_failed", app=name,
+                                      executable=executable,
+                                      error=f"Packaged application exited with code {code}")
+                time.sleep(0.05)
+            return _safe_dict(True, status="launched", app=name,
+                              executable=executable, arguments=resolved_app.arguments,
+                              pid=pid, packaged=True, already_running=False)
+
         deadline = time.monotonic() + 3.0
         while time.monotonic() < deadline:
             try:
@@ -820,3 +885,366 @@ def open_website(query_or_url: str):
         return _safe_dict(bool(opened), url=value)
     except Exception as exc:
         return _safe_dict(False, error=str(exc))
+
+
+def open_camera():
+    """Open the Windows Camera application."""
+    try:
+        outcome = application_registry.resolve("Camera")
+        if outcome.status == "resolved" and outcome.application is not None:
+            result = open_application(outcome.application.name)
+            if result.get("ok"):
+                return _safe_dict(True, status=result.get("status", "launched"),
+                                  app="camera", method="app_registry", detail=result)
+    except Exception:
+        pass
+    if os.name == "nt":
+        try:
+            if hasattr(os, "startfile"):
+                os.startfile("microsoft.windows.camera:")
+            else:
+                subprocess.Popen(["explorer.exe", "microsoft.windows.camera:"], shell=False)
+            return _safe_dict(True, status="launched", app="camera", method="uri")
+        except Exception as exc:
+            return _safe_dict(False, status="launch_failed", app="camera", error=str(exc))
+    return _safe_dict(False, status="unavailable", app="camera",
+                      error="Camera launch is only supported on Windows")
+
+
+_PROACTIVE_LOCK = threading.Lock()
+_PROACTIVE_SERVICE = None
+
+
+def set_proactive_service(service) -> None:
+    global _PROACTIVE_SERVICE
+    with _PROACTIVE_LOCK:
+        _PROACTIVE_SERVICE = service
+
+
+def _get_proactive_service():
+    global _PROACTIVE_SERVICE
+    with _PROACTIVE_LOCK:
+        if _PROACTIVE_SERVICE is None:
+            from app.proactive.service import ProactiveService
+            _PROACTIVE_SERVICE = ProactiveService()
+        return _PROACTIVE_SERVICE
+
+
+def _parse_due_time(raw_time: str) -> datetime.datetime:
+    text = str(raw_time or "").strip()
+    if not text:
+        raise ValueError("Time is required")
+    local_tz = datetime.datetime.now().astimezone().tzinfo or datetime.timezone.utc
+    try:
+        iso_parsed = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if iso_parsed.tzinfo is None:
+            iso_parsed = iso_parsed.replace(tzinfo=local_tz)
+        return iso_parsed.astimezone(datetime.timezone.utc)
+    except ValueError:
+        pass
+    dateparser = importlib.import_module("dateparser")
+    parsed = dateparser.parse(
+        text,
+        settings={
+            "PREFER_DATES_FROM": "future",
+            "RETURN_AS_TIMEZONE_AWARE": True,
+        },
+    )
+    if parsed is None:
+        raise ValueError(f"Could not understand time expression: '{text}'")
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=local_tz)
+    return parsed.astimezone(datetime.timezone.utc)
+
+
+def set_reminder(message: str, due_time: str, title: str = ""):
+    try:
+        due_dt = _parse_due_time(due_time)
+        service = _get_proactive_service()
+        res = service.schedule_alert("reminder", message, due_dt, title=title)
+        return _safe_dict(True, id=res["id"], kind="reminder",
+                          title=res["title"], message=res["message"],
+                          due_at=res["due_at"])
+    except Exception as exc:
+        return _safe_dict(False, error=str(exc))
+
+
+def set_alarm(time_str: str, label: str = "Alarm"):
+    try:
+        due_dt = _parse_due_time(time_str)
+        label_text = str(label or "").strip() or "Alarm"
+        service = _get_proactive_service()
+        res = service.schedule_alert("alarm", label_text, due_dt, title=label_text)
+        return _safe_dict(True, id=res["id"], kind="alarm",
+                          label=res["title"], due_at=res["due_at"])
+    except Exception as exc:
+        return _safe_dict(False, error=str(exc))
+
+
+def list_reminders(include_completed: bool = False):
+    try:
+        service = _get_proactive_service()
+        items = service.list_alerts(include_completed=bool(include_completed))
+        return _safe_dict(True, items=items, count=len(items))
+    except Exception as exc:
+        return _safe_dict(False, items=[], count=0, error=str(exc))
+
+
+def cancel_reminder(reminder_id: int):
+    try:
+        rid = int(reminder_id)
+        service = _get_proactive_service()
+        cancelled = bool(service.cancel_alert(rid))
+        return _safe_dict(cancelled, cancelled=cancelled, id=rid,
+                          **({} if cancelled else {"error": "Pending reminder or alarm not found"}))
+    except Exception as exc:
+        return _safe_dict(False, cancelled=False, id=reminder_id, error=str(exc))
+
+
+def _loopback_cdp_endpoint() -> str:
+    raw = os.environ.get("VESPER_CDP_ENDPOINT", "").strip() or "http://127.0.0.1:9222"
+    try:
+        parts = urlsplit(raw)
+        host = (parts.hostname or "").lower()
+        local = host == "localhost" or ipaddress.ip_address(host).is_loopback
+        if (parts.scheme == "http" and local and parts.port
+                and not parts.username and not parts.password):
+            return f"{parts.scheme}://{parts.netloc}"
+    except (ValueError, TypeError):
+        pass
+    return ""
+
+
+def _probe_chrome_cdp_tabs(limit: int = 10) -> list[dict]:
+    endpoint = _loopback_cdp_endpoint()
+    if not endpoint:
+        return []
+    try:
+        with urllib.request.urlopen(f"{endpoint}/json/list", timeout=0.025) as resp:
+            payload = json.loads(resp.read().decode("utf-8", "replace"))
+    except Exception:
+        return []
+    if not isinstance(payload, list):
+        return []
+    tabs = []
+    for entry in payload:
+        if not isinstance(entry, dict) or entry.get("type") != "page":
+            continue
+        raw_url = str(entry.get("url") or "")
+        safe_url = ""
+        try:
+            parts = urlsplit(raw_url)
+            if (parts.scheme in {"http", "https"} and parts.hostname
+                    and not parts.username and not parts.password):
+                safe_url = urlunsplit((parts.scheme, parts.netloc, parts.path, parts.query, ""))[:500]
+        except Exception:
+            safe_url = ""
+        tabs.append({
+            "title": str(entry.get("title") or "")[:300],
+            "url": safe_url,
+        })
+        if len(tabs) >= limit:
+            break
+    return tabs
+
+
+def get_live_context():
+    """Return a fast (<30 ms) snapshot of foreground window, running apps, and Chrome state."""
+    pid_names: dict[int, str] = {}
+    chrome_running = False
+    try:
+        import psutil
+        for proc in psutil.process_iter(["pid", "name"]):
+            try:
+                pid = int(proc.info["pid"])
+                pname = str(proc.info.get("name") or "")
+                pid_names[pid] = pname
+                if pname.casefold() == "chrome.exe":
+                    chrome_running = True
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                continue
+    except Exception:
+        pass
+
+    active_hwnd = 0
+    active_pid = 0
+    active_title = ""
+    running_apps = []
+    chrome_titles = []
+
+    if os.name == "nt":
+        try:
+            user32 = ctypes.windll.user32
+            get_pid = user32.GetWindowThreadProcessId
+            get_pid.argtypes = [ctypes.wintypes.HWND, ctypes.POINTER(ctypes.wintypes.DWORD)]
+            get_pid.restype = ctypes.wintypes.DWORD
+
+            fg_hwnd = int(user32.GetForegroundWindow() or 0)
+            active_hwnd = fg_hwnd
+            if fg_hwnd:
+                fg_pid = ctypes.wintypes.DWORD()
+                get_pid(fg_hwnd, ctypes.byref(fg_pid))
+                active_pid = int(fg_pid.value)
+                fg_len = user32.GetWindowTextLengthW(fg_hwnd)
+                if fg_len:
+                    buf = ctypes.create_unicode_buffer(min(fg_len + 1, 512))
+                    user32.GetWindowTextW(fg_hwnd, buf, len(buf))
+                    active_title = buf.value[:300]
+
+            callback_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+            def visit(hwnd, _):
+                if user32.IsWindowVisible(hwnd):
+                    length = user32.GetWindowTextLengthW(hwnd)
+                    if length:
+                        pid = ctypes.wintypes.DWORD()
+                        get_pid(hwnd, ctypes.byref(pid))
+                        buf = ctypes.create_unicode_buffer(min(length + 1, 512))
+                        user32.GetWindowTextW(hwnd, buf, len(buf))
+                        title = buf.value[:300]
+                        if title:
+                            pid_val = int(pid.value)
+                            pname = pid_names.get(pid_val, "")
+                            running_apps.append({
+                                "title": title,
+                                "hwnd": int(hwnd),
+                                "pid": pid_val,
+                                "process_name": pname,
+                                "foreground": int(hwnd) == active_hwnd,
+                            })
+                            if "google chrome" in title.casefold() or pname.casefold() == "chrome.exe":
+                                chrome_titles.append(title)
+                return len(running_apps) < 30
+
+            user32.EnumWindows(callback_type(visit), 0)
+        except Exception:
+            pass
+
+    active_process_name = pid_names.get(active_pid, "") if active_pid else ""
+    active_window = {
+        "title": active_title,
+        "hwnd": active_hwnd,
+        "pid": active_pid,
+        "process_name": active_process_name,
+    }
+
+    chrome_running = bool(chrome_running or chrome_titles)
+    tabs = _probe_chrome_cdp_tabs() if chrome_running else []
+    cdp_connected = bool(tabs)
+    active_tab = None
+    if tabs:
+        for tab in tabs:
+            tab_title = tab.get("title", "")
+            if tab_title and active_title and tab_title.casefold() in active_title.casefold():
+                active_tab = tab
+                break
+        if active_tab is None:
+            active_tab = tabs[0]
+    elif chrome_running:
+        fallback_title = active_title if (
+            "chrome" in active_title.casefold() or active_process_name.casefold() == "chrome.exe"
+        ) else (chrome_titles[0] if chrome_titles else "")
+        if fallback_title:
+            active_tab = {"title": fallback_title, "url": ""}
+
+    return _safe_dict(
+        True,
+        active_window=active_window,
+        running_apps=running_apps,
+        chrome={
+            "running": chrome_running,
+            "cdp_connected": cdp_connected,
+            "active_tab": active_tab,
+            "tabs": tabs,
+        },
+    )
+
+
+def register_tools(target_registry) -> None:
+    from app.tools.base import ToolSpec
+
+    def _add(name, description, parameters, handler, domain, risk="normal",
+             keywords=None, permissions=()):
+        if target_registry.get(name) is not None:
+            return
+        target_registry.register(ToolSpec(
+            name=name,
+            description=description,
+            parameters=parameters,
+            handler=handler,
+            domain=domain,
+            risk=risk,
+            keywords=keywords or [],
+            permissions=permissions,
+        ))
+
+    def _schema(properties=None, required=None):
+        return {
+            "type": "object",
+            "properties": properties or {},
+            "required": required or [],
+            "additionalProperties": False,
+        }
+
+    _add(
+        "open_camera",
+        "Open the Windows Camera application.",
+        _schema(),
+        open_camera,
+        "applications",
+        risk="normal",
+        keywords=["camera", "webcam", "photo"],
+    )
+    _add(
+        "set_reminder",
+        "Schedule a reminder for a natural-language or ISO due time.",
+        _schema({
+            "message": {"type": "string"},
+            "due_time": {"type": "string"},
+            "title": {"type": "string", "default": ""},
+        }, ["message", "due_time"]),
+        set_reminder,
+        "system",
+        risk="normal",
+        keywords=["reminder", "remind", "schedule"],
+    )
+    _add(
+        "set_alarm",
+        "Schedule an alarm for a natural-language or ISO time.",
+        _schema({
+            "time_str": {"type": "string"},
+            "label": {"type": "string", "default": "Alarm"},
+        }, ["time_str"]),
+        set_alarm,
+        "system",
+        risk="normal",
+        keywords=["alarm", "wake", "timer"],
+    )
+    _add(
+        "list_reminders",
+        "List pending or completed reminders and alarms.",
+        _schema({"include_completed": {"type": "boolean", "default": False}}),
+        list_reminders,
+        "system",
+        risk="read_only",
+        keywords=["reminders", "alarms", "list reminders"],
+    )
+    _add(
+        "cancel_reminder",
+        "Cancel a pending reminder or alarm by its numeric id.",
+        _schema({"reminder_id": {"type": "integer"}}, ["reminder_id"]),
+        cancel_reminder,
+        "system",
+        risk="normal",
+        keywords=["cancel reminder", "cancel alarm", "delete reminder"],
+    )
+    _add(
+        "get_live_context",
+        "Get live active window, visible running apps, and Chrome tab/URL context.",
+        _schema(),
+        get_live_context,
+        "desktop",
+        risk="read_only",
+        keywords=["live context", "active window", "running apps", "chrome", "what is open"],
+        permissions=("desktop.observe",),
+    )

@@ -6,10 +6,17 @@ from datetime import datetime, timezone
 import time
 import logging
 import re
+from typing import Any, Optional
+
 from app.agents.execution_engine import ExecutionEngine
 from app.environment import (
     ContextAssembler, EnvironmentInventory, RequestUnderstandingService,
 )
+from app.experience.learning_loop import TurnOutcome, default_learning_loop
+from app.agents.dynamic_agent_creator import default_agent_creator
+from app.agents.router import get_request_router
+from app.tools.orchestrator import ToolOrchestrator
+from app.tools.permissions import PermissionManager
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +50,7 @@ class VesperAssistant:
         environment_inventory=None,
         context_assembler=None,
         execution_engine=None,
+        agent_hub=None,
     ):
         self.name = "VESPER"
         self.creator = "Prayag"
@@ -56,6 +64,15 @@ class VesperAssistant:
         self.orchestration_controller = orchestration_controller or OrchestrationController()
         self.request_understanding_service = request_understanding_service or RequestUnderstandingService()
         self.environment_inventory = environment_inventory or EnvironmentInventory()
+        self.agent_hub = agent_hub
+        self.tool_orchestrator: Optional[ToolOrchestrator] = None
+        self.permission_manager: Optional[PermissionManager] = None
+        warm_fn = getattr(self.environment_inventory, "warm_async", None)
+        if callable(warm_fn):
+            try:
+                warm_fn()
+            except Exception:
+                pass
         self.context_assembler = context_assembler or ContextAssembler()
         self.execution_engine = execution_engine or ExecutionEngine(
             orchestration_controller=self.orchestration_controller
@@ -67,6 +84,69 @@ class VesperAssistant:
             "creator": self.creator,
             "administrator": self.administrator,
         }
+
+    def _delegate_to_agent(
+        self, agent_id: str, objective: str, context: str, llm: Any
+    ) -> Optional[dict]:
+        """Delegate a task to a registered specialist agent.
+
+        Returns an AgentResult-compatible dict or None if delegation failed.
+        """
+        try:
+            from app.tools.registry import registry as tool_registry
+            from app.agents.agent import agent_hub
+
+            hub = self.agent_hub or agent_hub
+            agent = hub.get(agent_id)
+            if agent is None:
+                return None
+            result = agent.execute(objective, context=context)
+            if isinstance(result, dict):
+                status_val = str(result.get("status", "failed") or "failed")
+                ok_val = bool(result.get("ok", status_val == "completed"))
+                evidence = result.get("execution_evidence") or []
+                return {
+                    "ok": ok_val,
+                    "status": status_val,
+                    "agent_id": result.get("agent_id", agent_id),
+                    "task_id": result.get("task_id", ""),
+                    "detail": result.get("detail", ""),
+                    "task_outcome": result.get("task_outcome", "completed" if ok_val else "failed"),
+                    "tool_names": list(result.get("tool_names") or []),
+                    "execution_evidence": [
+                        {
+                            "step_id": e.get("step_id"),
+                            "tool_name": e.get("tool_name"),
+                            "status": e.get("status"),
+                            "error_code": e.get("error_code"),
+                        }
+                        for e in evidence
+                        if isinstance(e, dict)
+                    ],
+                    "recovery_attempts": 0,
+                }
+            return {
+                "ok": result.ok,
+                "status": result.status,
+                "agent_id": result.agent_id,
+                "task_id": result.task_id,
+                "detail": result.detail,
+                "task_outcome": "succeeded" if result.ok else "failed",
+                "tool_names": result.tool_names,
+                "execution_evidence": [
+                    {
+                        "step_id": e.get("step_id"),
+                        "tool_name": e.get("tool_name"),
+                        "status": e.get("status"),
+                        "error_code": e.get("error_code"),
+                    }
+                    for e in result.execution_evidence
+                ],
+                "recovery_attempts": 0,
+            }
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.exception("Agent delegation failed for %s", agent_id)
+            return None
 
     def get_memory_context(self, user_input: str, memory_service=None, session_id=None) -> str:
         """Centralized and secured memory context retrieval."""
@@ -225,6 +305,41 @@ class VesperAssistant:
             response = pending_result.get("message") or pending_result.get("detail") or pending_result.get("status", "Request processed")
             yield str(response)
             return
+
+        # Phase 4 — Dynamic agent creation confirmation commands.
+        confirm_match = re.fullmatch(
+            r"\s*confirm\s+([A-Za-z0-9-]{8,})\s*", str(user_input), re.I
+        )
+        if confirm_match:
+            from app.agents.dynamic_agent_creator import default_agent_creator
+            creator = default_agent_creator(
+                agent_hub=self.agent_hub,
+                llm=llm,
+                memory_service=getattr(self, "memory_service", None),
+            )
+            result = creator.confirm_and_create(
+                confirmation_id=confirm_match.group(1),
+                orchestrator=getattr(self, "tool_orchestrator", None),
+                permission_manager=getattr(self, "permission_manager", None),
+                orchestration_controller=self.orchestration_controller,
+            )
+            response = result.get("message", "Agent creation attempted.")
+            yield response
+            return
+        reject_match = re.fullmatch(
+            r"\s*reject\s+([A-Za-z0-9-]{8,})\s*", str(user_input), re.I
+        )
+        if reject_match:
+            from app.agents.dynamic_agent_creator import default_agent_creator
+            creator = default_agent_creator(
+                agent_hub=self.agent_hub,
+                llm=llm,
+                memory_service=getattr(self, "memory_service", None),
+            )
+            result = creator.reject(confirmation_id=reject_match.group(1))
+            response = result.get("message", "Agent creation cancelled.")
+            yield response
+            return
         resume_match = re.fullmatch(r"\s*resume\s+task\s+([A-Za-z0-9-]{1,64})\s*", str(user_input), re.I)
         if resume_match:
             result = self.execution_engine.resume(resume_match.group(1), llm=llm)
@@ -234,6 +349,33 @@ class VesperAssistant:
             else:
                 response = result.get("detail", "Task resume attempt finished.")
             yield str(response)
+            return
+
+        # Direct provider/mode switching so the user can always switch away from
+        # an unavailable or slow model without needing that model to respond first.
+        switch_match = re.fullmatch(
+            r"\s*(?:please\s+)?(?:(?:switch|change|move|go)\s+(?:to|over\s+to)|use|enable|activate)\s+"
+            r"(?:the\s+)?(cloud|online|local|groq|gemini|ollama)(?:\s+(?:mode|model|engine|llm))?\s*[.!?]*\s*",
+            str(user_input or ""),
+            re.I,
+        )
+        if switch_match:
+            from app.llm.model_manager import get_manager
+            mgr = get_manager()
+            requested = switch_match.group(1).lower()
+            candidates = (
+                ["groq", "gemini"]
+                if requested in {"cloud", "online"}
+                else ["ollama"]
+                if requested == "local"
+                else [requested]
+            )
+            result = None
+            for candidate in candidates:
+                result = mgr.switch(candidate)
+                if result.get("ok"):
+                    break
+            yield str((result or {}).get("message", "Could not switch model."))
             return
 
         # Use injected memory service for consistent context retrieval
@@ -291,6 +433,7 @@ class VesperAssistant:
             if understanding.context_kind != "general":
                 snapshot = self.environment_inventory.snapshot()
                 environment_context = self.context_assembler.assemble(understanding, snapshot)
+
             # Routing decision (T07-1):
             # - Ordinary conversation (no steps) → direct LLM response via
             #   generate_stream. generate_stream may still use native tool
@@ -312,18 +455,83 @@ class VesperAssistant:
                     understanding.goal, llm=llm, context=environment_context,
                     task=task,
                 )
-                task_outcome = result.get("task_outcome", "unknown")
-                task.metadata["experience"] = result
-                response = result.get("detail", "")
-                if result.get("status") == "awaiting_authorization":
-                    token = result.get("confirmation_id")
-                    command = result.get("confirmation_command", f"confirm {token}")
-                    response = f"Approval required. Reply `{command}` to continue, or `reject {token}`."
-                response = response or "Task finished."
-                response_status = "generated"
-                response_parts.append(response)
-                yield response
-                return
+                if (
+                    result.get("status") == "failed"
+                    and result.get("detail") == "No valid authorized plan was produced"
+                ):
+                    logger.info(
+                        "Planner produced no upfront plan; falling back to native tool-calling loop"
+                    )
+                    managed_execution = False
+                else:
+                    task_outcome = result.get("task_outcome", "unknown")
+                    task.metadata["experience"] = result
+                    task.metadata["experience"] = result
+                    response = result.get("detail", "")
+                    if result.get("status") == "awaiting_authorization":
+                        token = result.get("confirmation_id")
+                        command = result.get("confirmation_command", f"confirm {token}")
+                        response = f"Approval required. Reply `{command}` to continue, or `reject {token}`."
+                    response = response or "Task finished."
+                    response_status = "generated"
+                    response_parts.append(response)
+                    yield response
+                    return
+
+            # Phase 4 — Smart routing for non-complex turns:
+            # direct chat vs specialist agent vs dynamic agent creation.
+            # This runs after the planner so complex tasks still use it.
+            if self.agent_hub is not None:
+                routing_router = get_request_router(self.agent_hub)
+                route = routing_router.route(user_input)
+                if route.kind == "dynamic_agent_needed" and route.suggested_kind:
+                    # Propose creating a new agent — ask user first.
+                    creator = default_agent_creator(
+                        agent_hub=self.agent_hub,
+                        llm=llm,
+                        memory_service=memory_manager.structured_memory
+                        if hasattr(memory_manager, "structured_memory")
+                        else memory_service or getattr(self, "memory_service", None),
+                    )
+                    proposal = creator.propose_agent(
+                        agent_kind=route.suggested_kind,
+                        task_description=user_input,
+                    )
+                    response = (
+                        f"No relevant agents are there, Sir. "
+                        f"Do you want me to create a {route.suggested_kind} agent for this? "
+                        f"Reply 'confirm {proposal.confirmation_id}' to create it, "
+                        f"or 'reject {proposal.confirmation_id}' to cancel."
+                    )
+                    response_status = "generated"
+                    task_outcome = "awaiting_clarification"
+                    response_parts.append(response)
+                    self.orchestration_controller.update_task_status(
+                        task, TaskStatus.AWAITING_CLARIFICATION
+                    )
+                    yield response
+                    return
+                if route.kind == "agent" and route.agent_id:
+                    # Delegate to the matched specialist agent via the shared pipeline.
+                    delegate_result = self._delegate_to_agent(route.agent_id, user_input, environment_context, llm)
+                    if delegate_result is not None:
+                        detail = str(delegate_result.get("detail", "") or "")
+                        if detail in {
+                            "No valid authorized plan was produced",
+                            "A side-effecting step requires an independent read-only verification",
+                        }:
+                            logger.info(
+                                "Agent %s plan could not execute (%s); falling back to direct LLM stream",
+                                route.agent_id,
+                                detail,
+                            )
+                        else:
+                            response = detail or "Task finished."
+                            response_status = "generated"
+                            task_outcome = delegate_result.get("task_outcome", "completed")
+                            response_parts.append(response)
+                            yield response
+                            return
             try:
                 if cancel_event is not None:
                     stream = llm.generate_stream(
@@ -474,6 +682,32 @@ class VesperAssistant:
                     })
                 except Exception:
                     pass
+            # ------------------------------------------
+            # PHASE 4 — LEARNING LOOP: record every turn
+            # ------------------------------------------
+            try:
+                ll = default_learning_loop()
+                try:
+                    model_provider = self.runtime_state.active_provider()
+                    model_name = self.runtime_state.active_model()
+                except Exception:
+                    model_provider = model_name = None
+                ll.record_turn(TurnOutcome(
+                    session_id=getattr(conversation, "session_id", ""),
+                    user_message_id=source_reference,
+                    assistant_message_id=assistant_reference or 0,
+                    user_text=user_input,
+                    assistant_text=response,
+                    agent_name="execution_engine" if managed_execution else None,
+                    tool_names=getattr(task, "metadata", {}).get("experience", {}).get("tool_names", []) or [],
+                    task_outcome=task_outcome,
+                    error=error_type,
+                    duration_ms=(time.perf_counter() - started_monotonic) * 1000,
+                    model_provider=model_provider,
+                    model_name=model_name,
+                ))
+            except Exception:
+                logger.warning("Phase 4: learning loop record_turn failed")
 
     def respond(
         self,

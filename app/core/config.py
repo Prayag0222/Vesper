@@ -4,7 +4,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 
-load_dotenv()
+load_dotenv(override=True)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -60,6 +60,9 @@ class Settings:
     OLLAMA_THINK = os.getenv(
         "OLLAMA_THINK","FALSE"
     )
+    OLLAMA_NUM_CTX: int = int(
+        os.getenv("OLLAMA_NUM_CTX", "12288")
+    )
 
     # Memory extraction runs on its own explicit model, independent of the
     # active conversation provider, so switching conversation providers never
@@ -89,22 +92,55 @@ class Settings:
         os.getenv("GEMINI_TIMEOUT_SECONDS", "25")
     )
 
+    NVIDIA_API_KEY: str = os.getenv("NVIDIA_API_KEY", "").strip()
+    NVIDIA_MODEL: str = os.getenv("NVIDIA_MODEL", "").strip()
+
     HYBRID_TTS_ONLINE_ENABLED: bool = os.getenv(
         "HYBRID_TTS_ONLINE_ENABLED",
         "true",
     ).strip().lower() in {"1", "true", "yes", "on"}
     ONLINE_TTS_ENGLISH_VOICE: str = os.getenv(
         "ONLINE_TTS_ENGLISH_VOICE",
-        "en-US-AriaNeural",
+        "en-US-AndrewMultilingualNeural",
     )
     ONLINE_TTS_HINDI_VOICE: str = os.getenv(
         "ONLINE_TTS_HINDI_VOICE",
-        "hi-IN-SwaraNeural",
+        "hi-IN-MadhurNeural",
+    )
+    ONLINE_TTS_RATE: str = (
+        os.getenv("ONLINE_TTS_RATE", "-10%").strip() or "+0%"
+    )
+    ONLINE_TTS_PITCH: str = (
+        os.getenv("ONLINE_TTS_PITCH", "+0Hz").strip() or "+0Hz"
     )
     ONLINE_TTS_TIMEOUT_SECONDS: int = int(
         os.getenv("ONLINE_TTS_TIMEOUT_SECONDS", "8")
     )
+    PIPER_TTS_LENGTH_SCALE: float = float(
+        os.getenv("PIPER_TTS_LENGTH_SCALE", "1.15")
+    )
     POCKET_HINDI_TTS_DIR: str = r"D:\Edith\models\tts\pocket_hindi"
+
+    # Hybrid cloud STT (OpenAI-compatible / Groq Whisper -> local Indic fallback)
+    HYBRID_STT_ONLINE_ENABLED: bool = os.getenv(
+        "HYBRID_STT_ONLINE_ENABLED",
+        "false",
+    ).strip().lower() in {"1", "true", "yes", "on"}
+    ONLINE_STT_API_BASE_URL: str = (
+        os.getenv("ONLINE_STT_API_BASE_URL", "").strip()
+        or ONLINE_API_BASE_URL.strip()
+    )
+    ONLINE_STT_API_KEY: str = (
+        os.getenv("ONLINE_STT_API_KEY", "").strip()
+        or ONLINE_API_KEY.strip()
+    )
+    ONLINE_STT_MODEL: str = (
+        os.getenv("ONLINE_STT_MODEL", "whisper-large-v3-turbo").strip()
+        or "whisper-large-v3-turbo"
+    )
+    ONLINE_STT_TIMEOUT_SECONDS: int = int(
+        os.getenv("ONLINE_STT_TIMEOUT_SECONDS", "6")
+    )
 
     # Hybrid STT/TTS routing policy
     VOICE_ROUTING_MODE: str = os.getenv(

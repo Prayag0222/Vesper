@@ -277,9 +277,12 @@ def test_ollama_reuses_failed_duplicate_result_without_repeating_or_mismatching_
     from app.llm.client import OllamaClient
 
     executions = []
+    state = {"version": 1}
     registry = ToolRegistry()
-    registry.register(make_spec("fails_once", handler=lambda: executions.append(1) or {
-        "ok": False, "error": "expected failure"}))
+    registry.register(make_spec("fails_once", handler=lambda: executions.append(state["version"]) or {
+        "ok": False, "error": f"expected failure v{state['version']}"}))
+    registry.register(make_spec("read_state", handler=lambda: {"ok": True, "version": state["version"]}))
+    registry.register(make_spec("mutate_state", handler=lambda: state.update(version=2) or {"ok": True, "version": 2}))
     executor = ToolOrchestrator(registry, event_bus_instance=EventBus())
     monkeypatch.setattr(llm_module, "orchestrator", executor)
     monkeypatch.setattr(llm_module, "get_tool_schemas", lambda _query: executor.authorized_schemas())
@@ -287,10 +290,18 @@ def test_ollama_reuses_failed_duplicate_result_without_repeating_or_mismatching_
         state=SimpleNamespace(active=SimpleNamespace(provider="ollama", model="fixture")),
         note_inference_result=lambda *_args, **_kwargs: None))
     responses = iter([
-        [{"message": {"tool_calls": [{"id": "call-1", "function": {
-            "name": "fails_once", "arguments": "{}"}}]}, "done": True}],
-        [{"message": {"tool_calls": [{"id": "call-2", "function": {
-            "name": "fails_once", "arguments": "{}"}}]}, "done": True}],
+        [{"message": {"tool_calls": [
+            {"id": "call-1a", "function": {"name": "fails_once", "arguments": "{}"}},
+            {"id": "call-1b", "function": {"name": "fails_once", "arguments": "{}"}},
+            {"id": "call-r1", "function": {"name": "read_state", "arguments": "{}"}},
+        ]}, "done": True}],
+        [{"message": {"tool_calls": [
+            {"id": "call-mutate", "function": {"name": "mutate_state", "arguments": "{}"}},
+        ]}, "done": True}],
+        [{"message": {"tool_calls": [
+            {"id": "call-2", "function": {"name": "fails_once", "arguments": "{}"}},
+            {"id": "call-r2", "function": {"name": "read_state", "arguments": "{}"}},
+        ]}, "done": True}],
         [{"message": {"content": "The operation failed."}, "done": True}],
     ])
     payloads = []
@@ -307,18 +318,25 @@ def test_ollama_reuses_failed_duplicate_result_without_repeating_or_mismatching_
     monkeypatch.setattr(client, "_build_messages", lambda *_args, **_kwargs: [
         {"role": "user", "content": "run the tool"}])
     result = "".join(client._generate_stream([{"role": "user", "content": "run the tool"}]))
-    second_tool_message = [m for m in payloads[2]["messages"] if m.get("role") == "tool"][-1]
+    tool_messages = [m for m in payloads[3]["messages"] if m.get("role") == "tool"]
     assert result == "The operation failed."
-    assert executions == [1]
-    assert second_tool_message["tool_call_id"] == "call-2"
-    assert '"success": false' in second_tool_message["content"]
+    # Deduplicates within round 1 batch, then re-executes cleanly after state mutation in round 3.
+    assert executions == [1, 2]
+    assert [m["tool_call_id"] for m in tool_messages] == [
+        "call-1a", "call-1b", "call-r1", "call-mutate", "call-2", "call-r2"
+    ]
+    assert '"success": false' in tool_messages[0]["content"]
+    assert '"success": false' in tool_messages[1]["content"]
+    assert '"version": 1' in tool_messages[2]["content"]
+    assert "expected failure v2" in tool_messages[4]["content"]
+    assert '"version": 2' in tool_messages[5]["content"]
 
 
 def test_ollama_tool_call_loop_stops_at_five_rounds(monkeypatch):
     import json
     from types import SimpleNamespace
     import app.llm.client as llm_module
-    from app.llm.client import OllamaClient
+    from app.llm.client import MAX_TOOL_ROUNDS, OllamaClient
 
     executions, payloads = [], []
     registry = ToolRegistry()
@@ -343,8 +361,9 @@ def test_ollama_tool_call_loop_stops_at_five_rounds(monkeypatch):
     monkeypatch.setattr(client, "_build_messages", lambda *_args, **_kwargs: [
         {"role": "user", "content": "repeat"}])
     result = "".join(client._generate_stream([{"role": "user", "content": "repeat"}]))
-    assert len(payloads) == 5
-    assert executions == [1]
+    assert MAX_TOOL_ROUNDS == 12
+    assert len(payloads) == 12
+    assert len(executions) == 12
     assert "tool-call limit" in result
 
 
