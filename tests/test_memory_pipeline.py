@@ -151,6 +151,8 @@ class MemoryPipelineTests(unittest.TestCase):
                 source_message_id INTEGER,
                 valid_from TEXT,
                 valid_to TEXT,
+                session_id TEXT,
+                consumed_at TEXT,
                 status TEXT NOT NULL DEFAULT 'current'
             )"""
         )

@@ -174,6 +174,8 @@ def _row_to_dict(row: sqlite3.Row) -> dict:
         "source_message_id": row["source_message_id"],
         "valid_from": row["valid_from"],
         "valid_to": row["valid_to"],
+        "session_id": row["session_id"],
+        "consumed_at": row["consumed_at"],
         "status": row["status"],
     }
 
@@ -249,6 +251,7 @@ def upsert_structured_memory(
     source_message_id=None,
     valid_from=None,
     valid_to=None,
+    session_id=None,
 ):
     (
         memory_type,
@@ -278,16 +281,19 @@ def upsert_structured_memory(
         existing_rows = connection.execute(
             """
             SELECT id, value, confidence, importance, source_message_id,
-                   valid_from, valid_to
+                   valid_from, valid_to, session_id
             FROM structured_memories
             WHERE LOWER(TRIM(type)) = ?
               AND LOWER(TRIM(key)) = ?
               AND status = 'current'
+              AND (? IS NULL OR session_id IS NULL OR session_id = ?)
             ORDER BY id DESC
             """,
             (
                 memory_type,
                 key.casefold(),
+                session_id,
+                session_id,
             ),
         ).fetchall()
 
@@ -348,6 +354,7 @@ def upsert_structured_memory(
                     source_message_id = COALESCE(?, source_message_id),
                     valid_from = COALESCE(?, valid_from),
                     valid_to = COALESCE(?, valid_to),
+                    session_id = COALESCE(?, session_id),
                     updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
                 """,
@@ -359,6 +366,7 @@ def upsert_structured_memory(
                     source_message_id,
                     valid_from,
                     valid_to,
+                    session_id,
                     memory_id,
                 ),
             )
@@ -394,9 +402,9 @@ def upsert_structured_memory(
                 """
                 INSERT INTO structured_memories (
                     type, key, value, confidence, importance,
-                    source_message_id, valid_from, valid_to, status
+                    source_message_id, valid_from, valid_to, session_id, status
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'current')
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'current')
                 """,
                 (
                     memory_type,
@@ -407,6 +415,7 @@ def upsert_structured_memory(
                     source_message_id,
                     valid_from,
                     valid_to,
+                    session_id,
                 ),
             )
 
@@ -884,6 +893,7 @@ def delete_structured_memory(memory_id: int):
 def find_structured_memory(
     memory_type: str,
     key: str,
+    session_id=None,
 ):
     if not isinstance(memory_type, str) or not isinstance(key, str):
         raise ValueError(
@@ -900,12 +910,16 @@ def find_structured_memory(
             WHERE LOWER(TRIM(type)) = ?
               AND LOWER(TRIM(key)) = ?
               AND status = 'current'
+              AND consumed_at IS NULL
+              AND (? IS NULL OR session_id IS NULL OR session_id = ?)
             ORDER BY id DESC
             LIMIT 1
             """,
             (
                 memory_type.strip().lower(),
                 key.strip().casefold(),
+                session_id,
+                session_id,
             ),
         ).fetchone()
 
@@ -914,5 +928,50 @@ def find_structured_memory(
 
         return _row_to_dict(row)
 
+    finally:
+        connection.close()
+
+
+def consume_structured_memory(
+    memory_type: str,
+    key: str,
+    session_id=None,
+):
+    """Mark all current structured memories matching (type, key) as consumed.
+
+    Returns the number of rows marked consumed.
+    """
+    if not isinstance(memory_type, str) or not isinstance(key, str):
+        raise ValueError(
+            "Memory type and key must be strings."
+        )
+
+    connection = get_connection()
+
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        cursor = connection.execute(
+            """
+            UPDATE structured_memories
+            SET consumed_at = CURRENT_TIMESTAMP,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE LOWER(TRIM(type)) = ?
+              AND LOWER(TRIM(key)) = ?
+              AND status = 'current'
+              AND consumed_at IS NULL
+              AND (? IS NULL OR session_id IS NULL OR session_id = ?)
+            """,
+            (
+                memory_type.strip().lower(),
+                key.strip().casefold(),
+                session_id,
+                session_id,
+            ),
+        )
+        connection.commit()
+        return cursor.rowcount or 0
+    except Exception:
+        connection.rollback()
+        raise
     finally:
         connection.close()

@@ -1,40 +1,35 @@
-# EDITH Technical Documentation
+# VESPER Documentation
 
-These documents describe the major EDITH subsystems and their current
-implementation. Repository source code and tests remain authoritative if
-a document and the checked-out code differ.
+This folder contains only active, authoritative documentation explaining how VESPER works, its architecture, and its production-readiness status. Repository source code and verified tests remain authoritative if any document differs.
 
-## Subsystem guides
+---
 
-- [EDITH UI — Technical Architecture & Developer Guide](./EDITH_UI_Technical_Documentation.md)  
-  React/Vite build, pywebview integration, JavaScript bridge, UI state
-  lifecycle, spoken-phrase highlighting and scroll-follow, components,
-  Canvas rendering, and troubleshooting.
-- [EDITH Voice System — Technical Architecture & Developer Documentation](./EDITH_Voice_System_Technical_Documentation.md)  
-  Microphone capture, wake-word flow, STT, conversation lifecycle, TTS
-  coordination and playback progress, response timing, CPU denoising,
-  wake-word noise gating, and troubleshooting.
-- [EDITH Memory System — Technical Architecture, Data Flow & Debugging Guide](./EDITH_Memory_System_Technical_Documentation.md)  
-  Conversation and structured memory, semantic/lexical/recent retrieval,
-  SQLite persistence and scaling safeguards, memory-grounded responses,
-  persona and language behavior, and a practical debugging guide.
-- [Knowledge Engine](./KNOWLEDGE_ENGINE.md)
-  External document ingestion, source-backed claims, provenance-aware
-  retrieval, and explicit connections to personal memories and experiences.
-- [Adaptive Reasoning](./ADAPTIVE_REASONING.md)
-  Versioned and offline-evaluated retrieval experiments with explicit review
-  and no production activation.
-- [Planning and Decision Engine](./PLANNING_AND_DECISION_ENGINE.md)
-  Explicit goal plans, task dependencies, blockers, evidence links, and
-  transparent option comparisons.
-- [Native OpenWakeWord System Guide](./WAKE_WORD_SYSTEM.md)
-  Offline wake-word architecture, audio framing, model configuration, tuning,
-  standalone testing, and troubleshooting.
+## Start Here
 
-## Related UI package notes
+- [VESPER Authoritative Baseline](./VESPER_BASELINE.md) — High-level overview of what VESPER is, entry points, voice pipeline & hybrid routing, memory, LLM, tools, environment variables, testing, benchmarks, and verification gaps.
+- [System Maps & Debug Guides](./system-maps/README.md) — End-to-end flow diagrams, file-to-file connection tables, and manual debug checklists for [Voice](./system-maps/voice-system-map.md), [Memory](./system-maps/memory-system-map.md), [LLM Brain](./system-maps/llm-brain-map.md), and [Tools & Orchestra](./system-maps/tools-system-map.md).
+- [Production Readiness Program](./architecture/production-readiness/README.md) — Defect register, acceptance matrix, architecture map, and phase 1 & 2 verification reports/benchmarks.
 
-- [`edith-ui/README.md`](../edith-ui/README.md) — quick build and preview
-  instructions.
-- [`edith-ui/INTEGRATION.md`](../edith-ui/INTEGRATION.md) — focused
-  pywebview and overlay integration notes.
+---
 
+## Architecture — How VESPER Works
+
+| Subsystem | Document |
+|---|---|
+| **Orchestration & Runtime** | [Intelligence Orchestration](./architecture/intelligence-orchestration.md) · [Agent Orchestration](./architecture/agent-orchestration.md) · [IA-10 Operations & Lifecycle](./architecture/ia10-operations.md) |
+| **Security & Permissions** | [Authorization Policy](./architecture/authorization-policy.md) · [Extension Security](./architecture/extension-security.md) |
+| **Tools & Computer Interaction** | [Universal Tool Infrastructure](./architecture/universal-tool-infrastructure.md) · [Computer Interaction](./architecture/computer-interaction.md) · [Filesystem Module](./architecture/FILESYSTEM_MODULE_ARCHITECTURE.md) · [Tool Calling Architecture](./TOOLS_CALLING_ARCHITECTURE.md) |
+| **Models & Evaluation** | [Model Registry](./architecture/model-registry.md) · [Model, Agent & Tool Evaluation](./architecture/model-agent-tool-evaluation.md) |
+| **Environment, Learning & Autonomy** | [Environment Intelligence](./architecture/environment-intelligence.md) · [Experience Learning & Adaptive Intelligence](./architecture/experience-learning-and-adaptive-intelligence.md) · [Planning & Decision Engine](./PLANNING_AND_DECISION_ENGINE.md) · [Knowledge Engine](./KNOWLEDGE_ENGINE.md) · [Proactive Intelligence](./PROACTIVE_INTELLIGENCE.md) · [User Model](./USER_MODEL.md) |
+| **Integrations & Remote** | [Integrations](./architecture/integrations.md) · [Remote Access](./architecture/remote-access.md) |
+
+---
+
+## Deep Technical Guides (Voice, Memory, UI)
+
+- [Voice v2 Architecture](./VOICE_V2_ARCHITECTURE.md) — Persistent audio capture, AEC, denoising, Silero VAD, endpointing, and STT.
+- [Voice Architecture & Configuration Audit](./architecture/production-readiness/phases/phase-2/voice-architecture-and-config.md) — STT/TTS provider connection map, hybrid routing modes, and voice env vars.
+- [Native OpenWakeWord System Guide](./WAKE_WORD_SYSTEM.md) — Offline wake-word framing, tuning, and testing.
+- [EDITH Memory System Technical Documentation](./EDITH_Memory_System_Technical_Documentation.md) — Episodic/structured/vector memory, SQLite persistence, retrieval, and memory evaluation/testing.
+- [EDITH UI Technical Documentation](./EDITH_UI_Technical_Documentation.md) — React/Vite orb UI, `pywebview` bridge, spoken-phrase highlighting, and system tray.
+- [`edith-ui/README.md`](../edith-ui/README.md) · [`edith-ui/INTEGRATION.md`](../edith-ui/INTEGRATION.md) — UI build and overlay integration notes.

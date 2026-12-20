@@ -1,0 +1,27 @@
+{
+  "id": "deep-research",
+  "name": "Deep Research",
+  "version": "1.0.0",
+  "description": "Research-focused assistant — web search, page visits, topic synthesis. Cloud-first for reasoning with local fallback.",
+  "preset_type": "research",
+  "enabled_agents": ["research_agent", "browser_agent"],
+  "disabled_agents": [],
+  "allowed_tools": [
+    "web_search", "visit_url", "research_topic",
+    "google_search", "search_youtube",
+    "search_files", "read_file", "list_folder",
+    "think"
+  ],
+  "blocked_tools": ["sandbox_run_python", "codeact_python"],
+  "enable_cloud_fallback": true,
+  "enable_internet_tools": true,
+  "enable_google_connectors": false,
+  "enable_mcp": false,
+  "enable_skills_marketplace": false,
+  "enable_proactive_suggestions": false,
+  "voice_mode": "cloud-allowed",
+  "address_user_as": "Sir",
+  "personality_style": "detailed",
+  "learning_enabled": true,
+  "dynamic_agent_creation": true
+}

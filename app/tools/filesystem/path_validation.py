@@ -20,6 +20,49 @@ WINDOWS_RESERVED_NAMES = {
 WINDOWS_INVALID_CHARS = set('<>:"|?*')
 
 
+def normalize_drive_path(path: str = ""):
+    if isinstance(path, os.PathLike):
+        raw = os.fspath(path)
+    elif isinstance(path, str):
+        raw = path
+    else:
+        return path
+    value = str(raw or "").strip()
+    if not value:
+        return value
+    aliases = {
+        "d drive": "D:\\",
+        "day drive": "D:\\",
+        "dee drive": "D:\\",
+        "c drive": "C:\\",
+        "see drive": "C:\\",
+    }
+    lowered = value.lower()
+    if lowered in aliases:
+        return aliases[lowered]
+    for prefix, drive_root in (
+        ("d drive ", "D:\\"),
+        ("day drive ", "D:\\"),
+        ("dee drive ", "D:\\"),
+        ("c drive ", "C:\\"),
+        ("see drive ", "C:\\"),
+    ):
+        if lowered.startswith(prefix):
+            rest = value[len(prefix):].lstrip("\\/ ")
+            return drive_root + rest
+    if len(value) >= 2 and value[0].isalpha() and value[1] == ":":
+        if len(value) == 2:
+            return f"{value[0].upper()}:\\"
+        if value[2] not in ("\\", "/"):
+            return f"{value[0].upper()}:\\{value[2:]}"
+    return value
+
+
+def _normalized_path(path) -> Path:
+    text = normalize_drive_path(str(path))
+    return Path(text)
+
+
 def is_sensitive_path(path: Path) -> bool:
     name = path.name.lower()
     if name in SENSITIVE_FILENAMES:
@@ -34,6 +77,7 @@ def validate_windows_path(value: str) -> Optional[str]:
         return None
     if not value or "\x00" in value or len(value) > 32767:
         return "invalid_path"
+    value = normalize_drive_path(value)
     try:
         parsed = PureWindowsPath(value)
         components = [
@@ -54,6 +98,7 @@ def validate_windows_path(value: str) -> Optional[str]:
 
 
 def is_reparse_or_symlink(path: Path) -> bool:
+    path = _normalized_path(path)
     try:
         mode = path.lstat().st_mode
         if hasattr(os.path, "isjunction") and os.path.isjunction(str(path)):
@@ -66,6 +111,7 @@ def is_reparse_or_symlink(path: Path) -> bool:
 
 
 def path_chain_has_reparse(path: Path) -> bool:
+    path = _normalized_path(path)
     try:
         parts = path.parts
         current = Path(parts[0]) if parts else path
@@ -80,6 +126,7 @@ def path_chain_has_reparse(path: Path) -> bool:
 
 
 def is_blocked(path: Path) -> bool:
+    path = _normalized_path(path)
     if validate_windows_path(str(path)):
         return True
     resolved = Path(os.path.abspath(str(path))).resolve()
@@ -101,6 +148,7 @@ def is_blocked(path: Path) -> bool:
 
 
 def protected_delete_target(target: Path) -> bool:
+    target = _normalized_path(target)
     if is_blocked(target):
         return True
     if target.parent == target:

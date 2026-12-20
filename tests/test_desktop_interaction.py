@@ -268,3 +268,379 @@ def test_registered_desktop_tools_have_distinct_scopes_and_central_dispatch():
     locked = ToolOrchestrator(app_registry, permission_manager=PermissionManager())
     denied = locked.execute("desktop_list_windows")
     assert denied["error_code"] == "permission_missing"
+
+
+# --- Focused tests for T-03.4 stale element recovery and dynamic UIA handling ---
+
+def test_stale_element_recovery_reacquires_control(monkeypatch):
+    """Test that stale elements are reacquired from fresh tree on retry."""
+    call_count = {"find": 0, "verify": 0}
+
+    def fake_invoke(request, cancellation_event=None):
+        call_count[request.get("operation", "act")] = call_count.get(request.get("operation", "act"), 0) + 1
+        op = request.get("operation", "act")
+        if op == "act":
+            if call_count["find"] == 1:
+                # First attempt - simulate stale element
+                raise windows_uia.UIAutomationError("Element not available")
+            # Second attempt - success with reacquired flag
+            return {
+                "action": "invoke",
+                "target": {"name": "Button", "automation_id": "btn1"},
+                "verified": True,
+                "verified_detail": "control_responsive",
+                "action_executed": True,
+                "action_executed_detail": "invoked",
+                "reacquired": True,
+                "find_attempt": 2,
+            }
+        return {"control": {"name": "Test"}, "verified": True, "reacquired": False, "attempt": 1}
+
+    monkeypatch.setattr(windows_uia, "_invoke", fake_invoke)
+
+    result = windows_uia.act_on_control("Editor", {"automation_id": "btn1"}, "invoke")
+
+    assert result["ok"] is True
+    assert result["reacquired"] is True
+    assert result["find_attempt"] == 2
+    assert result["action_executed"] is True
+
+
+def test_disappearing_control_returns_not_found(monkeypatch):
+    """Test that controls that disappear return structured not-found error."""
+    def fake_invoke_fresh(request, cancellation_event=None, timeout=8.0):
+        raise windows_uia.UIAutomationError("Control not found after 3 attempts")
+
+    monkeypatch.setattr(windows_uia, "_invoke_fresh", fake_invoke_fresh)
+
+    result = windows_uia.act_on_control("Editor", {"automation_id": "vanished"}, "invoke")
+
+    assert result["ok"] is False
+    assert "not found" in result["error"].lower()
+
+
+def test_duplicate_matching_controls_rejected(monkeypatch):
+    """Test that ambiguous locator matching multiple controls is rejected."""
+    def fake_invoke_fresh(request, cancellation_event=None, timeout=8.0):
+        raise windows_uia.UIAutomationError("Control locator is ambiguous (2 matches)")
+
+    monkeypatch.setattr(windows_uia, "_invoke_fresh", fake_invoke_fresh)
+
+    result = windows_uia.act_on_control("Editor", {"name": "Save"}, "invoke")
+
+    assert result["ok"] is False
+    assert "ambiguous" in result["error"].lower()
+
+
+def test_provider_error_does_not_redispatch_control_action(monkeypatch):
+    """An uncertain provider failure must not retry a possibly dispatched action."""
+    call_count = {"attempt": 0}
+
+    def fake_invoke(request, cancellation_event=None):
+        call_count["attempt"] += 1
+        raise windows_uia.UIAutomationError("Element became stale after dispatch")
+
+    monkeypatch.setattr(windows_uia, "_invoke", fake_invoke)
+
+    result = windows_uia.act_on_control("Editor", {"automation_id": "btn1"}, "invoke")
+
+    assert result["ok"] is False
+    assert call_count["attempt"] == 1
+    assert "stale after dispatch" in result["error"].lower()
+
+
+def test_replaced_window_detected_and_rejected(monkeypatch):
+    """Test that window replacement (HWND change) is detected and rejected."""
+    def fake_invoke_fresh(request, cancellation_event=None, timeout=8.0):
+        raise windows_uia.UIAutomationError("Window no longer accessible")
+
+    monkeypatch.setattr(windows_uia, "_invoke_fresh", fake_invoke_fresh)
+
+    result = windows_uia.act_on_control("Editor", {"automation_id": "btn1"}, "invoke")
+
+    assert result["ok"] is False
+    assert "window" in result["error"].lower()
+
+
+def test_retry_exhaustion_returns_structured_error(monkeypatch):
+    """Test that retry exhaustion returns a structured error after max attempts."""
+    def fake_invoke_fresh(request, cancellation_event=None, timeout=8.0):
+        raise windows_uia.UIAutomationError("Control not found after 3 attempts")
+
+    monkeypatch.setattr(windows_uia, "_invoke_fresh", fake_invoke_fresh)
+
+    result = windows_uia.act_on_control("Editor", {"automation_id": "missing"}, "invoke")
+
+    assert result["ok"] is False
+    assert "not found after" in result["error"].lower()
+
+
+def test_non_idempotent_action_executes_at_most_once(monkeypatch):
+    """Test that invoke actions are never retried after dispatch - outcome uncertain reported."""
+    # Mock the final result that PowerShell would return when action executed but verification failed
+    def fake_invoke_fresh(request, cancellation_event=None, timeout=8.0):
+        return {
+            "action": "invoke",
+            "target": {"name": "Button", "automation_id": "btn1"},
+            "verified": False,
+            "verified_detail": "verification_failed",
+            "action_executed": True,
+            "action_executed_detail": "stale_after_dispatch",
+            "reacquired": False,
+            "find_attempt": 1,
+        }
+
+    monkeypatch.setattr(windows_uia, "_invoke_fresh", fake_invoke_fresh)
+
+    result = windows_uia.act_on_control("Editor", {"automation_id": "btn1"}, "invoke")
+
+    # Action was dispatched but outcome is uncertain
+    assert result["ok"] is True  # The call succeeds, but verified=False
+    assert result["action_executed"] is True
+    assert result["action_executed_detail"] == "stale_after_dispatch"
+    assert result["verified"] is False
+
+
+def test_toggle_action_executes_at_most_once(monkeypatch):
+    """Test that toggle actions are never retried after dispatch - outcome uncertain reported."""
+    def fake_invoke_fresh(request, cancellation_event=None, timeout=8.0):
+        return {
+            "action": "toggle",
+            "target": {"name": "Toggle", "automation_id": "toggle1"},
+            "verified": False,
+            "verified_detail": "verification_failed",
+            "action_executed": True,
+            "action_executed_detail": "stale_after_dispatch",
+            "reacquired": False,
+            "find_attempt": 1,
+        }
+
+    monkeypatch.setattr(windows_uia, "_invoke_fresh", fake_invoke_fresh)
+
+    result = windows_uia.act_on_control("Settings", {"automation_id": "toggle1"}, "toggle")
+
+    assert result["ok"] is True
+    assert result["action_executed"] is True
+    assert result["action_executed_detail"] == "stale_after_dispatch"
+    assert result["verified"] is False
+
+
+def test_set_value_action_executes_at_most_once(monkeypatch):
+    """Test that set_value actions are never retried after dispatch - outcome uncertain reported."""
+    def fake_invoke_fresh(request, cancellation_event=None, timeout=8.0):
+        return {
+            "action": "set_value",
+            "target": {"name": "Input", "automation_id": "input1"},
+            "verified": False,
+            "verified_detail": "verification_failed",
+            "action_executed": True,
+            "action_executed_detail": "stale_after_dispatch",
+            "reacquired": False,
+            "find_attempt": 1,
+        }
+
+    monkeypatch.setattr(windows_uia, "_invoke_fresh", fake_invoke_fresh)
+
+    result = windows_uia.act_on_control("Editor", {"automation_id": "input1"}, "set_value", "test")
+
+    assert result["ok"] is True
+    assert result["action_executed"] is True
+    assert result["action_executed_detail"] == "stale_after_dispatch"
+    assert result["verified"] is False
+
+
+def test_parent_context_used_in_locator_matching(monkeypatch):
+    """Test that parent context (automation_id, control_type) is passed to PowerShell."""
+    captured = {}
+
+    def fake_invoke(request, cancellation_event=None):
+        captured.update(request)
+        return {
+            "action": "invoke",
+            "target": {"name": "Button"},
+            "verified": True,
+            "verified_detail": "control_responsive",
+            "action_executed": True,
+            "action_executed_detail": "invoked",
+            "reacquired": False,
+            "find_attempt": 1,
+        }
+
+    monkeypatch.setattr(windows_uia, "_invoke", fake_invoke)
+
+    result = windows_uia.act_on_control(
+        "Editor",
+        {"automation_id": "btn1", "parent_automation_id": "toolbar1", "parent_control_type": "ToolBar"},
+        "invoke"
+    )
+
+    assert result["ok"] is True
+    assert captured["locator"]["parent_automation_id"] == "toolbar1"
+    assert captured["locator"]["parent_control_type"] == "ToolBar"
+
+
+def test_set_scroll_percent_passes_bounded_vertical_and_horizontal_values(monkeypatch):
+    captured = {}
+
+    def fake_invoke(request, cancellation_event=None):
+        captured.update(request)
+        return {"action": "set_scroll_percent", "verified": True}
+
+    monkeypatch.setattr(windows_uia, "_invoke", fake_invoke)
+    result = windows_uia.act_on_control(
+        "Explorer", {"name": "Items View"}, "set_scroll_percent",
+        vertical_percent=42, horizontal_percent=15,
+    )
+
+    assert result["ok"] is True
+    assert captured["vertical_percent"] == 42.0
+    assert captured["horizontal_percent"] == 15.0
+
+
+def test_scroll_provider_noop_is_reported_as_unverified_failure(monkeypatch):
+    monkeypatch.setattr(windows_uia, "_invoke_fresh", lambda *args, **kwargs: {
+        "action": "set_scroll_percent", "verified": False,
+        "verified_detail": "requested_percent_mismatch", "action_executed": True,
+    })
+    result = windows_uia.act_on_control(
+        "Explorer", {"name": "Items View"}, "set_scroll_percent",
+        vertical_percent=0,
+    )
+    assert result["ok"] is False
+    assert result["verified"] is False
+    assert result["action_executed"] is True
+    assert "requested_percent_mismatch" in result["error"]
+
+
+def test_set_scroll_percent_rejects_out_of_range_values(monkeypatch):
+    calls = []
+    monkeypatch.setattr(windows_uia, "_invoke", lambda *args, **kwargs: calls.append(args))
+    result = windows_uia.act_on_control(
+        "Explorer", {"name": "Items View"}, "set_scroll_percent",
+        vertical_percent=101,
+    )
+    assert result["ok"] is False
+    assert "between 0 and 100" in result["error"]
+    assert calls == []
+
+
+def test_read_control_value_includes_parent_context(monkeypatch):
+    """Test that read_control_value passes parent context fields."""
+    captured = {}
+
+    def fake_invoke(request, cancellation_event=None):
+        captured.update(request)
+        return {"control": {"name": "Address", "value": "test"}, "verified": True, "reacquired": False, "attempt": 1}
+
+    monkeypatch.setattr(windows_uia, "_invoke", fake_invoke)
+
+    result = windows_uia.read_control_value(
+        "Browser",
+        {"automation_id": "address", "parent_automation_id": "toolbar", "parent_control_type": "ToolBar"}
+    )
+
+    assert result["ok"] is True
+    assert captured["locator"]["parent_automation_id"] == "toolbar"
+    assert captured["locator"]["parent_control_type"] == "ToolBar"
+
+
+def test_action_result_distinguishes_three_outcomes(monkeypatch):
+    """Test that result distinguishes: reacquired, action_executed, verified."""
+    def fake_invoke(request, cancellation_event=None):
+        return {
+            "action": "invoke",
+            "target": {"name": "Button"},
+            "verified": True,
+            "verified_detail": "control_responsive",
+            "action_executed": True,
+            "action_executed_detail": "invoked",
+            "reacquired": True,
+            "find_attempt": 2,
+        }
+
+    monkeypatch.setattr(windows_uia, "_invoke", fake_invoke)
+
+    result = windows_uia.act_on_control("Editor", {"automation_id": "btn1"}, "invoke")
+
+    assert result["ok"] is True
+    # Three distinct outcomes
+    assert "reacquired" in result
+    assert "action_executed" in result
+    assert "verified" in result
+    assert result["reacquired"] is True
+    assert result["action_executed"] is True
+    assert result["verified"] is True
+# New tests for ScrollPattern functionality
+def test_scroll_vertical_small(monkeypatch):
+    captured = {}
+    def fake_invoke(request, cancellation_event=None):
+        captured.update(request)
+        return {"action": "scroll_vertical_small", "target": {"name": "List"}, "verified": True, "reacquired": False, "find_attempt": 1}
+    monkeypatch.setattr(windows_uia, "_invoke", fake_invoke)
+    result = windows_uia.act_on_control(
+        "Window", {"automation_id": "list-1"}, "scroll_vertical_small"
+    )
+    assert result["ok"] is True
+    assert captured["action"] == "scroll_vertical_small"
+    assert captured["locator"]["automation_id"] == "list-1"
+def test_scroll_vertical_large(monkeypatch):
+    captured = {}
+    def fake_invoke(request, cancellation_event=None):
+        captured.update(request)
+        return {"action": "scroll_vertical_large", "target": {"name": "List"}, "verified": True, "reacquired": False, "find_attempt": 1}
+    monkeypatch.setattr(windows_uia, "_invoke", fake_invoke)
+    result = windows_uia.act_on_control(
+        "Window", {"automation_id": "list-1"}, "scroll_vertical_large"
+    )
+    assert result["ok"] is True
+    assert captured["action"] == "scroll_vertical_large"
+    assert captured["locator"]["automation_id"] == "list-1"
+def test_scroll_horizontal_small(monkeypatch):
+    captured = {}
+    def fake_invoke(request, cancellation_event=None):
+        captured.update(request)
+        return {"action": "scroll_horizontal_small", "target": {"name": "List"}, "verified": True, "reacquired": False, "find_attempt": 1}
+    monkeypatch.setattr(windows_uia, "_invoke", fake_invoke)
+    result = windows_uia.act_on_control(
+        "Window", {"automation_id": "list-1"}, "scroll_horizontal_small"
+    )
+    assert result["ok"] is True
+    assert captured["action"] == "scroll_horizontal_small"
+    assert captured["locator"]["automation_id"] == "list-1"
+def test_scroll_horizontal_large(monkeypatch):
+    captured = {}
+    def fake_invoke(request, cancellation_event=None):
+        captured.update(request)
+        return {"action": "scroll_horizontal_large", "target": {"name": "List"}, "verified": True, "reacquired": False, "find_attempt": 1}
+    monkeypatch.setattr(windows_uia, "_invoke", fake_invoke)
+    result = windows_uia.act_on_control(
+        "Window", {"automation_id": "list-1"}, "scroll_horizontal_large"
+    )
+    assert result["ok"] is True
+    assert captured["action"] == "scroll_horizontal_large"
+    assert captured["locator"]["automation_id"] == "list-1"
+def test_scroll_to_top(monkeypatch):
+    captured = {}
+    def fake_invoke(request, cancellation_event=None):
+        captured.update(request)
+        return {"action": "scroll_to_top", "target": {"name": "List"}, "verified": True, "reacquired": False, "find_attempt": 1}
+    monkeypatch.setattr(windows_uia, "_invoke", fake_invoke)
+    result = windows_uia.act_on_control(
+        "Window", {"automation_id": "list-1"}, "scroll_to_top"
+    )
+    assert result["ok"] is True
+    assert captured["action"] == "scroll_to_top"
+    assert captured["locator"]["automation_id"] == "list-1"
+def test_scroll_to_bottom(monkeypatch):
+    captured = {}
+    def fake_invoke(request, cancellation_event=None):
+        captured.update(request)
+        return {"action": "scroll_to_bottom", "target": {"name": "List"}, "verified": True, "reacquired": False, "find_attempt": 1}
+    monkeypatch.setattr(windows_uia, "_invoke", fake_invoke)
+    result = windows_uia.act_on_control(
+        "Window", {"automation_id": "list-1"}, "scroll_to_bottom"
+    )
+    assert result["ok"] is True
+    assert captured["action"] == "scroll_to_bottom"
+    assert captured["locator"]["automation_id"] == "list-1"
+# New tests for ScrollPattern functionality

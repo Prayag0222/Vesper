@@ -1,5 +1,6 @@
 import logging
 
+from app.core.config import settings
 from app.memory.extractor import MemoryExtractor
 from app.memory.structured_service import StructuredMemoryService
 
@@ -11,7 +12,9 @@ class MemoryManager:
 
     def __init__(self, ollama_client, embedding_service=None):
         self.extractor = MemoryExtractor(
-            ollama_client
+            ollama_client,
+            extraction_model=settings.EDITH_EXTRACTION_MODEL,
+            extraction_timeout_seconds=settings.EDITH_EXTRACTION_TIMEOUT_SECONDS,
         )
 
         self.structured_memory = StructuredMemoryService(
@@ -36,6 +39,11 @@ class MemoryManager:
         result = self.extractor.extract(
             user_message
         )
+
+        # Surface provider/format errors so the extraction worker can log them
+        # as failures instead of silently treating them as empty extractions.
+        if result.get("error"):
+            raise ValueError(f"Extraction failed: {result.get('error')}")
 
         memories = result.get(
             "memories",

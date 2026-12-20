@@ -143,6 +143,33 @@ def test_assistant_passes_bounded_environment_context_to_compatible_llm():
     assert "untrusted" in llm.environment_context
 
 
+def test_short_and_two_step_actions_use_model_tool_path_without_mandatory_planner():
+    class Conversation:
+        session_id = "simple-action"
+        memory_service = None
+        def wait_for_persistence(self): pass
+        def add_user_message(self, _text): return "user"
+        def build_messages(self): return [{"role": "user", "content": "Open YouTube and search for a topic"}]
+        def add_assistant_message(self, text): return text
+        def process_user_memory(self, *_args, **_kwargs): pass
+        def record_experience(self, *_args, **_kwargs): pass
+    class Engine:
+        def handle_confirmation(self, _text): return None
+        def run(self, *_args, **_kwargs): raise AssertionError("simple request was sent to Planner")
+    class LLM:
+        def generate_stream(self, *_args, **_kwargs): yield "Tool result received."
+    assistant = VesperAssistant(
+        request_understanding_service=type("Understanding", (), {
+            "understand": lambda _self, text, _llm: RequestUnderstanding(
+                text, text, steps=("open browser", "search topic")
+            )
+        })(),
+        execution_engine=Engine(),
+    )
+    assert assistant.respond(Conversation(), LLM(), None,
+                             "Open YouTube and search for a topic") == "Tool result received."
+
+
 def test_request_understanding_llm_prompt_is_isolated_from_normal_system_context():
     client = OllamaClient(edith=None)
     messages = client._build_messages(

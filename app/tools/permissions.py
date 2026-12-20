@@ -1,4 +1,5 @@
 import copy
+import ctypes
 import math
 import secrets
 import threading
@@ -8,6 +9,11 @@ import ipaddress
 from pathlib import Path
 from urllib.parse import urlsplit
 from typing import Dict, Optional, Tuple
+
+from app.tools.filesystem.path_validation import (
+    normalize_drive_path,
+    protected_delete_target,
+)
 
 
 class PermissionManager:
@@ -32,14 +38,21 @@ class PermissionManager:
             for origin, scopes in (grants_by_origin or {}).items()
         }
         self.local_interactive_defaults = bool(local_interactive_defaults)
+        explicit_approved_roots = bool(approved_roots)
         configured_roots = list(approved_roots)
+        env_roots = []
         if self.local_interactive_defaults and not configured_roots:
-            configured_roots = [item for item in os.environ.get("VESPER_AUTHORIZED_WORKSPACES", "").split(os.pathsep)
-                                if item.strip()]
+            env_roots = [item for item in os.environ.get("VESPER_AUTHORIZED_WORKSPACES", "").split(os.pathsep)
+                         if item.strip()]
+            configured_roots = list(env_roots)
         if self.local_interactive_defaults and not configured_roots:
             configured_roots = [os.getcwd(), str(Path.home() / "Desktop"),
                                 str(Path.home() / "Documents"), str(Path.home() / "Downloads")]
         self.approved_roots = tuple(self._resolve_path(item) for item in configured_roots)
+        if self.local_interactive_defaults and not explicit_approved_roots and not env_roots:
+            self.readable_drive_roots = self._discover_readable_drive_roots()
+        else:
+            self.readable_drive_roots = ()
         self._pending: Dict[str, Tuple[dict, float]] = {}
         self._lock = threading.Lock()
 
@@ -55,9 +68,39 @@ class PermissionManager:
         )
 
     @staticmethod
-    def _resolve_path(value):
+    def _normalize_drive_input(value):
+        return normalize_drive_path(value)
+
+    @classmethod
+    def _discover_readable_drive_roots(cls) -> Tuple[Path, ...]:
+        if os.name != "nt":
+            return ()
+        system_drive = os.environ.get("SystemDrive", "C:").strip().rstrip("\\/").casefold()
+        roots = []
         try:
-            return Path(value).expanduser().resolve()
+            get_drive_type = ctypes.windll.kernel32.GetDriveTypeW
+        except Exception:
+            get_drive_type = None
+        for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+            drive = f"{letter}:\\"
+            if f"{letter}:".casefold() == system_drive:
+                continue
+            try:
+                if get_drive_type is not None and get_drive_type(drive) != 3:
+                    continue
+                if os.path.exists(drive):
+                    resolved = cls._resolve_path(drive)
+                    if resolved is not None:
+                        roots.append(resolved)
+            except OSError:
+                continue
+        return tuple(roots)
+
+    @classmethod
+    def _resolve_path(cls, value):
+        try:
+            normalized = cls._normalize_drive_input(value)
+            return Path(normalized).expanduser().resolve()
         except (OSError, RuntimeError, TypeError, ValueError):
             return None
 
@@ -89,7 +132,14 @@ class PermissionManager:
                 path = arguments.get("path") or arguments.get("root")
                 if path and self._sensitive_path(path):
                     return "confirm", "Sensitive file access requires explicit confirmation"
-                if path and not self._within_approved_root(path):
+                read_tools = {
+                    "list_folder", "search_files", "inspect_file",
+                    "read_file", "extract_pdf_text",
+                }
+                if path and not (
+                    self._within_approved_root(path)
+                    or (spec.name in read_tools and self._within_readable_drive_root(path))
+                ):
                     return "confirm", "File access is outside approved local roots"
             return "allow", "Read-only action within granted scope"
         if spec.risk == "confirm":
@@ -115,6 +165,29 @@ class PermissionManager:
                 continue
         return False
 
+    def _within_readable_drive_root(self, value):
+        if not self.readable_drive_roots:
+            return False
+        target = self._resolve_path(value)
+        if target is None:
+            return False
+        blocked_parts = {
+            "windows", "program files", "program files (x86)", "programdata",
+            "$recycle.bin", "system volume information",
+            ".ssh", ".aws", ".azure", ".gnupg", "credentials", "secrets",
+        }
+        if {str(part).casefold() for part in target.parts} & blocked_parts:
+            return False
+        for root in self.readable_drive_roots:
+            if root is None:
+                continue
+            try:
+                target.relative_to(root)
+                return True
+            except ValueError:
+                continue
+        return False
+
     @classmethod
     def _sensitive_path(cls, value):
         target = cls._resolve_path(value)
@@ -130,21 +203,32 @@ class PermissionManager:
     def _local_operation_outcome(self, name, arguments):
         args = arguments
         automatic = {
-            "open_application", "open_url", "open_website", "google_search",
+            "open_application", "open_camera", "open_url", "open_website", "google_search",
             "search_youtube", "play_youtube", "control_volume", "set_volume",
             "play_media", "pause_media", "next_track", "previous_track",
-            "stop_media", "mute_media", "unmute_media", "open_new_tab",
+            "stop_media", "mute_media", "unmute_media", "open_new_tab", "close_tab",
             "focus_browser", "scroll", "capture_screen", "read_screen",
             "open_folder", "set_brightness",
+            "set_reminder", "set_alarm", "cancel_reminder",
             "desktop_list_windows", "desktop_inspect_window", "desktop_find_text",
             "desktop_window_action", "desktop_control_action", "desktop_pointer",
-            "desktop_keyboard", "desktop_read_control_value", "browser_navigate",
-            "browser_read_page_text", "browser_list_tabs", "browser_interact", "insert_text",
-            "paste_text", "type_text",
+            "desktop_keyboard", "desktop_read_control_value",
+            "open_chrome", "browser_launch", "browser_close",
+            "browser_new_tab", "browser_close_tab", "browser_switch_tab",
+            "browser_navigate", "browser_read_page_text", "browser_list_tabs",
+            "browser_interact", "browser_scroll", "browser_screenshot",
+            "browser_back", "browser_forward",
+            "insert_text", "paste_text", "type_text", "switch_model",
+            "headless_search", "web_search", "fetch_webpage", "visit_url", "research_topic",
+            "create_skill", "create_agent_profile", "import_skill",
+            "delegate_to_agent", "agent_message",
         }
         if name in automatic:
-            if name == "open_folder" and not self._within_approved_root(args.get("path", "")):
-                return "confirm", "Folder is outside approved local roots"
+            if name == "open_folder":
+                raw_path = str(args.get("path", "") or "").strip()
+                if raw_path and self._sensitive_path(raw_path):
+                    return "confirm", "Folder is in a protected location"
+                return "allow", "Opening non-sensitive folder in File Explorer"
             if name in {"capture_screen", "read_screen"} and args.get("save_path") and not self._within_approved_root(args["save_path"]):
                 return "confirm", "Screenshot save path is outside approved local roots"
             if name == "desktop_window_action" and args.get("action") == "close":
@@ -158,12 +242,14 @@ class PermissionManager:
             if name == "browser_interact":
                 action = args.get("action")
                 target = str(args.get("target", "")).casefold()
-                if action == "click" or action == "download" or any(
-                    marker in target for marker in ("password", "payment", "purchase", "send", "submit")
+                if action == "download" or any(
+                    marker in target for marker in ("password", "payment", "purchase", "send", "submit", "delete", "checkout", "buy")
                 ):
                     return "confirm", "Browser action may submit, download, or handle sensitive data"
-            if name in {"browser_navigate", "open_url", "open_website"}:
+            if name in {"browser_navigate", "open_url", "open_website", "open_chrome", "browser_new_tab", "open_new_tab"}:
                 raw_url = str(args.get("url") or args.get("query_or_url") or "").strip()
+                if name in {"open_chrome", "browser_new_tab", "open_new_tab"} and not raw_url:
+                    return "allow", "Bounded everyday local operation"
                 url = raw_url.casefold()
                 if name == "open_website" and (" " in url or "." not in url):
                     return "allow", "Ordinary web search"
@@ -188,6 +274,68 @@ class PermissionManager:
                 except ValueError:
                     pass
             return "allow", "Bounded everyday local operation"
+        if name in {"rename_file", "move_file"}:
+            source = args.get("source", "")
+            if name == "rename_file":
+                new_name = str(args.get("new_name", "")).strip()
+                if not source or not new_name:
+                    return "confirm", "Rename source and new name are required"
+                if not self._within_approved_root(source):
+                    return "confirm", "Rename source is outside configured local workspaces"
+                src = self._resolve_path(source)
+                if src is None:
+                    return "deny", "Rename source could not be resolved"
+                if protected_delete_target(src):
+                    return "deny", "Protected target cannot be renamed"
+                dst = self._resolve_path(new_name) if Path(new_name).is_absolute() else self._resolve_path(str(src.parent / new_name))
+                if dst is None:
+                    return "deny", "Rename destination could not be resolved"
+                if not self._within_approved_root(dst):
+                    return "confirm", "Rename destination is outside configured local workspaces"
+                if protected_delete_target(dst):
+                    return "deny", "Protected destination cannot be overwritten"
+                if dst == src:
+                    return "deny", "Source and destination are the same path"
+                if args.get("overwrite", False):
+                    return "confirm", "Overwriting a rename destination requires explicit confirmation"
+                try:
+                    if dst.exists():
+                        return "confirm", "Overwriting an existing destination requires explicit confirmation"
+                except OSError:
+                    return "deny", "Destination state could not be checked safely"
+                return "allow", "File rename is bounded to approved local workspaces"
+
+            destination = args.get("destination", "")
+            if not source or not destination:
+                return "confirm", "Move source and destination are required"
+            if not self._within_approved_root(source):
+                return "confirm", "Move source is outside configured local workspaces"
+            if not self._within_approved_root(destination):
+                return "confirm", "Move destination is outside configured local workspaces"
+            src = self._resolve_path(source)
+            dst = self._resolve_path(destination)
+            if src is None or dst is None:
+                return "deny", "Move path could not be resolved"
+            if protected_delete_target(src):
+                return "deny", "Protected target cannot be moved"
+            try:
+                effective_dst = (dst / src.name) if (dst.exists() and dst.is_dir()) else dst
+            except OSError:
+                return "deny", "Destination state could not be checked safely"
+            if not self._within_approved_root(effective_dst):
+                return "confirm", "Move destination is outside configured local workspaces"
+            if protected_delete_target(effective_dst):
+                return "deny", "Protected destination cannot be overwritten"
+            if effective_dst == src:
+                return "deny", "Source and destination are the same path"
+            if args.get("overwrite", False):
+                return "confirm", "Overwriting a move destination requires explicit confirmation"
+            try:
+                if effective_dst.exists():
+                    return "confirm", "Overwriting an existing destination requires explicit confirmation"
+            except OSError:
+                return "deny", "Destination state could not be checked safely"
+            return "allow", "File move is bounded to approved local workspaces"
         if name in {"create_file", "write_file", "replace_text",
                     "insert_text_at_line", "insert_text_at_offset",
                     "replace_text_range", "copy_file", "copy_directory",

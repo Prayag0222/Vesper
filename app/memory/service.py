@@ -342,7 +342,7 @@ class MemoryService:
     # STRUCTURED MEMORY
     # --------------------------------------------------
 
-    def search_structured_memories(self, text: str):
+    def search_structured_memories(self, text: str, session_id=None):
 
         query_words = _memory_terms(text)
 
@@ -361,6 +361,16 @@ class MemoryService:
 
         candidates = []
         for memory in memories:
+
+            # Session isolation: only return instructions stored for this session
+            # (or global instructions with no session_id).
+            memory_session = memory.get("session_id")
+            if session_id is not None and memory_session is not None and memory_session != session_id:
+                continue
+
+            # Skip one-shot instructions that have already been consumed.
+            if memory.get("consumed_at"):
+                continue
 
             valid_from = memory.get("valid_from")
             valid_to = memory.get("valid_to")
@@ -680,6 +690,7 @@ class MemoryService:
         text: str,
         top_k: int = 20,
         min_score: float = 0.30,
+        session_id=None,
     ):
 
         started_at = time.perf_counter()
@@ -701,7 +712,7 @@ class MemoryService:
             retrieval_errors.append("conversation")
 
         try:
-            structured_memories = self.search_structured_memories(text)
+            structured_memories = self.search_structured_memories(text, session_id=session_id)
         except Exception:
             logger.exception(
                 "[MEMORY] Structured retrieval failed"
@@ -887,12 +898,14 @@ class MemoryService:
         text: str,
         top_k: int = 20,
         min_score: float = 0.30,
+        session_id=None,
     ):
 
         return self.build_memory_context(
             text,
             top_k=top_k,
             min_score=min_score,
+            session_id=session_id,
         )
 
     # --------------------------------------------------

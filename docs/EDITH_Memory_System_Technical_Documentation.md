@@ -1163,3 +1163,19 @@ Start with these files when changing memory behavior:
 
 When a document and the current code disagree, follow the code and update this
 guide as part of the change.
+
+
+---
+
+## Memory Evaluation & Deterministic Testing (`scripts/evaluate_memory.py`)
+
+The deterministic memory evaluation suite measures extraction scoring, retrieval, context selection, temporal behavior, persistence, conflict handling, and the assistant response path against `tests/fixtures/memory_evaluation.json`.
+
+### Commands
+```powershell
+.\.venv\Scripts\python.exe scripts\evaluate_memory.py
+.\.venv\Scripts\python.exe -m pytest tests\test_memory_evaluation.py tests\test_memory_search_reliability.py tests\test_memory_consolidation.py tests\test_memory_pipeline.py tests\test_memory_background_worker.py tests\test_memory_extractor.py tests\test_memory_diagnostics.py tests\test_memory_extraction_priority.py tests\test_personal_assistant_recall.py -q
+```
+
+- Uses isolated temporary SQLite databases, deterministic hashed embeddings, fixed extraction outputs, and `ContextEchoLLM` so it never modifies the user database or calls external providers.
+- Validates extraction precision/recall, retrieval precision/recall, context relevance, temporal correctness, persistence reliability (`integrity_check = ok`), conflict handling (`CONFLICT` exposure), and end-to-end recall/unknown-response safety.

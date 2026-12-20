@@ -1,0 +1,26 @@
+
+============================================================
+Audio: D:\Edith\tests\english.wav
+Language: en
+Transcript: Above them Balu and Mowgli looked up It was the monkeys hawling and shrinking The monkey always made a lot of noise We heard you they shattered
+Detected language: en
+Device: cpu
+Model: indic-transcribe-flex-openvino-int8
+Audio duration: 10.688
+Processing time: 2.87 seconds
+Segments: 1
+
+============================================================
+Audio: D:\Edith\tests\hindi.wav
+Language: hi
+Transcript: Traceback (most recent call last):
+  File "d:\Edith\tests\test_indic_stt.py", line 57, in <module>
+    main()
+    ~~~~^^
+  File "d:\Edith\tests\test_indic_stt.py", line 44, in main
+    print("Transcript:", result.text)
+    ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ASUS\AppData\Local\Programs\Python\Python313\Lib\encodings\cp1252.py", line 19, in encode
+    return codecs.charmap_encode(input,self.errors,encoding_table)[0]
+           ~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+UnicodeEncodeError: 'charmap' codec can't encode characters in position 9-14: character maps to <undefined>

@@ -135,7 +135,7 @@ class BackgroundMemoryWorkerTests(unittest.TestCase):
         active_lock = threading.Lock()
         start = threading.Barrier(3)
 
-        def fake_stream(messages, memory_context=""):
+        def fake_stream(messages, memory_context="", environment_context="", **kwargs):
             nonlocal active, maximum_active
             with active_lock:
                 active += 1

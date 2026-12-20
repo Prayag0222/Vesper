@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>VESPER Browser Test — Search Results</title>
+<style>
+  body { font-family: system-ui, sans-serif; padding: 24px; }
+  .result { margin-bottom: 16px; padding: 12px; border: 1px solid #ddd; border-radius: 6px; }
+  .result h3 { margin: 0 0 6px 0; font-size: 16px; }
+  .result a { color: #2563eb; }
+  .result .url { color: #666; font-size: 12px; font-family: monospace; }
+  .result p { margin: 6px 0 0 0; font-size: 13px; color: #333; }
+  #queryDisplay { margin-bottom: 16px; font-weight: 600; }
+</style>
+</head>
+<body>
+<div id="queryDisplay">Search results for: <span id="q"></span></div>
+<div id="results">
+  <div class="result">
+    <h3><a href="detail_page.html?id=1">VESPER Overview — Official Documentation</a></h3>
+    <div class="url">https://vesper.example.com/docs/overview</div>
+    <p>VESPER is an intelligent assistant framework with tool orchestration, agent delegation, and browser automation capabilities.</p>
+  </div>
+  <div class="result">
+    <h3><a href="detail_page.html?id=2">Browser Automation Best Practices</a></h3>
+    <div class="url">https://vesper.example.com/guides/browser-automation</div>
+    <p>Learn how to reliably automate browser interactions with Playwright, including navigation, forms, and dynamic content handling.</p>
+  </div>
+  <div class="result">
+    <h3><a href="https://external.example.com/unrelated">Unrelated external result</a></h3>
+    <div class="url">https://external.example.com/unrelated</div>
+    <p>This result is not related to VESPER and should not be selected for a VESPER-specific task.</p>
+  </div>
+</div>
+<script>
+const params = new URLSearchParams(window.location.search);
+document.getElementById('q').textContent = params.get('q') || '';
+</script>
+</body>
+</html>

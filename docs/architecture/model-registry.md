@@ -27,6 +27,11 @@ Cloud discovery does not imply the model is configured for VESPER or usable for 
 
 `ModelDescriptor` captures stable identity (`provider:model`), display name, local/cloud status, configured/installed/authenticated/reachable/inference-verified state, runtime, optional context capacity, modalities, and provider-supplied hardware details. Unknown values remain `None`, empty, or `unknown`; the registry does not estimate tokenizer-specific context sizes or infer host hardware needs from model names.
 
+Two additional fields record where metadata came from and whether streaming is supported:
+
+- `metadata_source` — the live provider API the descriptor was last learned from (for example `"ollama:api_tags"`, `"groq:models"`, `"gemini:models"`), or `"configured:default"` when it was only registered from settings and never refreshed from a live provider API. Empty means the origin is not recorded.
+- `supports_streaming` — whether the model supports streaming, set only when a live provider API reports it. Unknown stays `False`.
+
 `RuntimeStateManager.describe()` exposes the model inventory and refresh timestamp alongside existing active/previous model and provider-health state. `ModelManager.describe_runtime()` adds per-model capability evidence. Health timestamps and errors are process-local operational state, not durable telemetry.
 
 ## Advertised and verified capabilities
@@ -40,6 +45,14 @@ These checks send a real prompt to the configured model and may consume provider
 ## Discovery, refresh, availability, and health
 
 Construction performs the existing configured inventory initialization and active-model availability checks. `refresh_inventory()` refreshes provider catalogs; it does not imply inference health. `is_available()` probes a provider/model using existing semantics. Successful inference is recorded through existing `note_inference_result()` callbacks. The meanings remain distinct: discovered, configured, installed, authenticated, reachable, and inference-verified are not interchangeable.
+
+### Discovery cache
+
+`refresh_inventory(force=False)` caches its result for a TTL (60 seconds by default). Repeated refreshes within the TTL reuse the cached result instead of re-probing every provider, so ordinary conversations and repeated status checks do not burn network round trips. Pass `force=True` to bypass the cache and re-probe all providers. Because discovery is read-only (it never alters the active route or performs inference), a stale cache only delays visibility of newly installed or removed models, never correctness of routing.
+
+### Added and removed models
+
+Each refresh reports `added` and `removed` model keys compared with the previous refresh, so callers can detect newly installed local models and models that disappeared from a provider catalog. Stale unconfigured rows are removed by `remove_discovered()` while configured entries are always retained.
 
 ## Configuration
 

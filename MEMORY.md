@@ -1,0 +1,1 @@
+- [Model Catalog Foundation](memory/model-catalog-foundation.md) — Dynamic Model Catalog foundation implementation: metadata_source, supports_streaming, discovery cache, added/removed delta, tests, docs

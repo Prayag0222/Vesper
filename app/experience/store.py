@@ -48,7 +48,14 @@ class ExperienceStore:
                 f"Unsupported response status: {response_status}"
             )
         if task_outcome not in {
-            "unknown", "succeeded", "failed", "partially_succeeded"
+            "unknown",
+            "succeeded",
+            "failed",
+            "partially_completed",
+            "awaiting_clarification",
+            "awaiting_authorization",
+            "cancelled",
+            "timed_out",
         }:
             raise ValueError(f"Unsupported task outcome: {task_outcome}")
         if task_outcome == "unknown":

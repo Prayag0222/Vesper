@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import logging
 import time
+from typing import Optional
 
 from dataclasses import dataclass
+
+import numpy as np
 
 from app.core.config import settings
 from app.voice_v2.core.audio_input import (
@@ -28,6 +31,11 @@ from app.voice_v2.detection.silero_vad import (
 from app.voice_v2.recognition.config import STTConfig
 from app.voice_v2.recognition.stt_engine import SpeechToTextEngine
 from app.voice_v2.integration.wake_word_adapter import WakeWordAdapter
+
+from app.voice.providers.registry import (
+    NoProviderSelectedError,
+    STTProviderRegistry,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -67,6 +75,17 @@ class VoiceEngineConfig:
     smart_turn_model_path: str | None = None
 
 
+def _audio_stats(samples) -> tuple[float, float, int, int]:
+    """Return (rms, peak, sample_count, clipped_count) for a 1D audio array."""
+    arr = np.asarray(samples, dtype=np.float32).reshape(-1)
+    if arr.size == 0:
+        return 0.0, 0.0, 0, 0
+    rms = float(np.sqrt(np.mean(arr.astype(np.float64) ** 2)))
+    peak = float(np.max(np.abs(arr)))
+    clipped = int(np.sum(np.abs(arr) >= 0.999))
+    return rms, peak, int(arr.size), clipped
+
+
 class VoiceEngine:
     """
     VESPER Voice Engine v2.
@@ -95,6 +114,7 @@ class VoiceEngine:
         wake_adapter: WakeWordAdapter | None = None,
         vad: SileroVAD | None = None,
         stt: SpeechToTextEngine | None = None,
+        stt_registry: Optional[STTProviderRegistry] = None,
     ):
 
         self.config = config or VoiceEngineConfig()
@@ -105,6 +125,7 @@ class VoiceEngine:
         self._wake_adapter = wake_adapter
         self._vad = vad
         self._stt = stt
+        self._stt_registry = stt_registry
 
         self._endpoint: AdaptiveEndpointDetector | None = None
         self._subscription = None
@@ -121,6 +142,15 @@ class VoiceEngine:
         self._conversation_active = False
 
         self._closed = False
+
+    @property
+    def last_stt_decision(self):
+        """Return the most recent STT :class:`RoutingDecision`, if any."""
+        return (
+            self._stt_registry.last_decision
+            if self._stt_registry is not None
+            else None
+        )
 
     # --------------------------------------------------
     # INITIALIZATION
@@ -218,7 +248,7 @@ class VoiceEngine:
             ),
         )
 
-        if self._stt is None:
+        if self._stt is None and self._stt_registry is None:
             self._stt = SpeechToTextEngine(
                 STTConfig(
                     sample_rate=self.config.sample_rate
@@ -319,8 +349,9 @@ class VoiceEngine:
         subscription = self._subscription
         endpoint = self._endpoint
         stt = self._stt
+        stt_registry = self._stt_registry
 
-        if subscription is None or endpoint is None or stt is None:
+        if subscription is None or endpoint is None:
             raise RuntimeError("VoiceEngine initialization incomplete")
 
         # First conversation turn must be activated by the wake word.
@@ -383,17 +414,22 @@ class VoiceEngine:
                     "Microphone input overflow during speech capture"
                 )
 
-            samples = chunk.samples
+            raw_samples = chunk.samples
+            raw_rms, raw_peak, raw_n, raw_clip = _audio_stats(raw_samples)
+            samples = raw_samples
             if self._echo_canceller is not None:
                 stage_started = time.perf_counter()
                 samples = self._echo_canceller.process(samples)
                 aec_ms += (time.perf_counter() - stage_started) * 1000
+            aec_rms, aec_peak, _, _ = _audio_stats(samples)
             if self._noise_suppressor is not None:
                 stage_started = time.perf_counter()
                 samples = self._noise_suppressor.process(samples)
                 denoise_ms += (time.perf_counter() - stage_started) * 1000
+            ns_rms, ns_peak, _, _ = _audio_stats(samples)
             if self._speaker_gate is not None:
                 samples = self._speaker_gate.process(samples)
+            sg_rms, sg_peak, _, _ = _audio_stats(samples)
 
             segment = endpoint.process(samples)
 
@@ -402,6 +438,15 @@ class VoiceEngine:
 
             if segment.audio.size == 0:
                 continue
+
+            seg_rms, seg_peak, seg_n, seg_clip = _audio_stats(segment.audio)
+            logger.info(
+                "Audio pipeline stats | trailing_block(raw_rms=%.5f aec_rms=%.5f "
+                "ns_rms=%.5f sg_rms=%.5f) | utterance(samples=%d dur=%.2fs "
+                "seg_rms=%.5f seg_peak=%.5f seg_clip=%d)",
+                raw_rms, aec_rms, ns_rms, sg_rms,
+                seg_n, segment.duration_seconds, seg_rms, seg_peak, seg_clip,
+            )
 
             print(
                 f"[STT] Transcribing {segment.duration_seconds:.2f}s "
@@ -414,7 +459,24 @@ class VoiceEngine:
                 self._speaker_gate is None
                 or self._speaker_gate.accepts_utterance(segment.audio)
             )
-            result = stt.transcribe(segment.audio) if speaker_accepted else None
+            logger.info(
+                "Speaker gate decision | accepted=%s stt_registry=%s",
+                speaker_accepted,
+                stt_registry.selected_name() if stt_registry is not None else "none",
+            )
+
+            if speaker_accepted:
+                if stt_registry is not None:
+                    try:
+                        result = stt_registry.transcribe(segment.audio)
+                    except NoProviderSelectedError:
+                        result = None
+                elif stt is not None:
+                    result = stt.transcribe(segment.audio)
+                else:
+                    result = None
+            else:
+                result = None
             stt_ms = (time.perf_counter() - stt_started) * 1000
             active_stages = []
             if self._echo_canceller is not None and self._echo_canceller.is_active:
@@ -448,7 +510,20 @@ class VoiceEngine:
                 # Keep conversation active so the user can try again.
                 return {"text": ""}
 
-            payload = result.to_dict()
+            payload = result if isinstance(result, dict) else result.to_dict()
+
+            routing = payload.get("routing")
+            if isinstance(routing, dict):
+                logger.info(
+                    "STT turn | provider=%s model=%s language=%s mode=%s "
+                    "offline=%s fallback=%s",
+                    routing.get("provider", ""),
+                    routing.get("model", ""),
+                    routing.get("language", ""),
+                    routing.get("mode", ""),
+                    routing.get("offline", True),
+                    routing.get("fallback_used", False),
+                )
 
             print(
                 f"[STT] {payload.get('device', 'unknown')} | "
@@ -557,8 +632,12 @@ class VoiceEngine:
                 "VoiceEngine must be idle before hibernation"
             )
 
-        if self._stt is not None:
+        if getattr(self, "_stt", None) is not None:
             self._stt.close()
+
+        stt_registry = getattr(self, "_stt_registry", None)
+        if stt_registry is not None:
+            stt_registry.close_all()
 
         logger.info(
             "Whisper model cache released; microphone and wake monitor remain active"
@@ -602,8 +681,12 @@ class VoiceEngine:
 
             self._audio_service.stop()
 
-        if self._stt is not None:
+        if getattr(self, "_stt", None) is not None:
             self._stt.close()
+
+        stt_registry = getattr(self, "_stt_registry", None)
+        if stt_registry is not None:
+            stt_registry.close_all()
 
         if self._loopback is not None:
             self._loopback.close()

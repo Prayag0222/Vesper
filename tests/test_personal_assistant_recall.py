@@ -50,16 +50,19 @@ class PersonalAssistantRecallTests(unittest.TestCase):
         class LLM:
             def generate_stream(self, messages, memory_context=""):
                 events.append("generate")
+                self.memory_context = memory_context
                 yield "Reply."
 
+        llm = LLM()
         EdithAssistant().respond(
             conversation,
-            LLM(),
+            llm,
             object(),
             "What did we discuss earlier?",
         )
 
         self.assertEqual(events[:3], ["flush", "retrieve", "generate"])
+        self.assertEqual(llm.memory_context, "memory context")
 
     def test_structured_memory_search_prefers_specific_term_matches(self):
         service = MemoryService.__new__(MemoryService)

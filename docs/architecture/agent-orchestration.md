@@ -6,6 +6,8 @@
 
 The engine rechecks tool availability, risk and host permissions immediately before each dispatch. It calls only the existing `ToolOrchestrator`, which validates schemas and applies the central confirmation policy. IA-07 desktop and browser capabilities therefore retain their existing interaction permissions and confirmation requirements. A confirmation token resumes the paused in-process task and authorizes only its queued call. Rejection, expiry or lost process state does not authorize later steps.
 
+For conversational requests, memory context uses the assistant's explicitly injected memory service when present, otherwise the active conversation's memory service. The conversation flushes queued persistence before this retrieval.
+
 ## Verification and recovery
 
 Read-only steps require a successful orchestrator result. Every side-effecting step must declare an independent verification call using a registered, available, authorized read-only tool, plus at least one bounded assertion (`equals`, `not_equals`, `contains`, `exists`, or `truthy`). The verifier uses observation output rather than model-authored completion claims. The task is complete only after every non-skipped step passes its required verification.

@@ -29,3 +29,24 @@ Existing `app/adaptation/StrategyExperimentService` continues to run fixed retri
 ## Limits and privacy
 
 The trace is metadata-only and best-effort; current execution capture does not include raw arguments/results, model prompt content, GPU consumption or reliable external-provider resource use. A task failure is not labeled `failed` unless an independent outcome contract supplies that label. Successful and failure patterns are descriptive associations, not causal evidence. Live model recommendations depend on comparable evaluation datasets/hardware and are advisory. The scheduler supports one-time reminders and event-type suggestions; it does not perform continuous system/resource monitoring, recurring habit detection, autonomous research or unattended tool actions. Proactive notifications require explicit consent and platform tray notification support.
+
+
+---
+
+## Subsystem Interfaces & Storage (Consolidated Reference)
+
+### Experience Capture (`app/experience/store.py`, `app/experience/worker.py`)
+- `VesperAssistant.respond_stream()` submits traces via `ConversationService.record_experience()` to `ExperienceWorker` (owned by `BackgroundMemoryWorker`).
+- `ExperienceStore.record(...)` validates statuses, evidence, and duration; `ExperienceStore.get(trace_id)` and `list_for_session(session_id, limit)` decode tool-name lists.
+- `ExperienceWorker` provides `submit(trace)`, `wait_until_idle()`, and `close()` (drains queued writes cleanly).
+- SQLite `experience_traces` uses `ON DELETE SET NULL` for conversation message foreign keys and stores `response_status`, `task_outcome`, and `outcome_evidence` (plus IA-09 correlation/resource columns in schema v15).
+
+### Learning Engine (`app/experience/learning.py`)
+- `LearningEngine.analyze()` groups only verified `succeeded` and `failed` traces (`outcome_evidence` with non-empty `source` and `verified=true`); idempotent by trace reference.
+- `LearningEngine.list_candidates(status=None)` returns candidates and supporting/contradictory trace IDs.
+- `LearningEngine.review(candidate_id, decision)` marks a candidate `"accepted"` or `"rejected"` as a review record only (never auto-activates).
+
+### Adaptive Retrieval Experiments (`app/adaptation/service.py`)
+- `StrategyExperimentService` provides offline, versioned retrieval experiments (`top_k` in 1–100, `min_score` in 0–1) stored in `reasoning_strategy_versions` and `strategy_evaluations` (schema v10).
+- Public API: `create_retrieval_version(name, config)`, `get_version(strategy_id)`, `list_versions(name=None)`, `evaluate(strategy_id, dataset_path=None)`, `list_evaluations(strategy_id)`, `review(strategy_id, decision)`.
+- `evaluate()` compares candidate vs default retrieval against `tests/fixtures/memory_evaluation.json` (`scripts/evaluate_memory.py`); `review(strategy_id, "approved")` requires a passing evaluation and does not alter live production retrieval defaults.

@@ -51,6 +51,7 @@ class MemorySearchReliabilityTests(unittest.TestCase):
                 "app.memory.search.load_unindexed_messages",
                 return_value=[unindexed_message],
             ) as load_unindexed,
+            patch("app.memory.search.search_messages_fts", return_value=[]),
         ):
             results = search_memory(
                 "Where is the rare widget?",

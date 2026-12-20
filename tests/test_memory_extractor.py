@@ -16,7 +16,7 @@ class _StubLLM:
         self.prompts.append(messages[0]["content"])
         return next(self.responses)
 
-    def generate_for_task(self, messages, task):
+    def generate_for_task(self, messages, task, **kwargs):
         self.tasks.append(task)
         return self.generate(messages)
 
@@ -224,10 +224,10 @@ class MemoryExtractorTests(unittest.TestCase):
             result = MemoryExtractor(llm).extract("I moved my gym slot.")
         self.assertEqual(result["memories"], [])
 
-    def test_malformed_json_still_fails_fast(self):
+    def test_non_json_provider_response_is_reported_as_invalid_format(self):
         llm = _StubLLM(["not json at all"])
-        with self.assertRaisesRegex(ValueError, "not valid JSON"):
-            MemoryExtractor(llm).extract("I prefer tea.")
+        result = MemoryExtractor(llm).extract("I prefer tea.")
+        self.assertEqual(result, {"memories": [], "error": "invalid_format"})
 
 
 if __name__ == "__main__":

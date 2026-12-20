@@ -6,9 +6,11 @@ through the shared ToolOrchestrator.
 
 from __future__ import annotations
 
+import inspect
 import re
 import threading
 from dataclasses import replace
+from typing import Any, Dict, List, Optional
 
 from app.integrations.connector import IntegrationConnector
 from app.tools.base import ToolSpec
@@ -57,14 +59,30 @@ class IntegrationManager:
                 if len(public_name) > 128 or self.registry.get(public_name) is not None:
                     raise ValueError("Integration operation name is invalid or already registered")
                 original_handler = spec.handler
-
-                def invoke(_handler=original_handler, **arguments):
-                    return _handler(**arguments)
+                handler_params = inspect.signature(original_handler).parameters
+                accepts_kwargs = any(
+                    param.kind == inspect.Parameter.VAR_KEYWORD
+                    for param in handler_params.values()
+                )
+                if spec.timeout_seconds is not None:
+                    def invoke(_handler=original_handler, _params=handler_params,
+                               _has_kw=accepts_kwargs, cancellation_event=None, **arguments):
+                        if cancellation_event is not None and cancellation_event.is_set():
+                            return {"ok": False, "status": "cancelled", "error": "Integration operation cancelled"}
+                        if "cancellation_event" in _params or _has_kw:
+                            return _handler(cancellation_event=cancellation_event, **arguments)
+                        if "cancel_event" in _params:
+                            return _handler(cancel_event=cancellation_event, **arguments)
+                        return _handler(**arguments)
+                else:
+                    def invoke(_handler=original_handler, **arguments):
+                        return _handler(**arguments)
 
                 bound = replace(
                     spec, name=public_name,
                     description=f"[{integration_id}] {spec.description}",
                     domain="integrations",
+                    keywords=list(dict.fromkeys([*spec.keywords, integration_id, spec.name])),
                     permissions=tuple(dict.fromkeys(
                         (*spec.permissions, f"integration.{integration_id}.{spec.name}")
                     )),
@@ -85,6 +103,38 @@ class IntegrationManager:
             except Exception:
                 pass
             return {"ok": False, "status": "denied", "error": f"Connector registration failed ({type(exc).__name__})"}
+
+    def register_connector_tools(self, connector: IntegrationConnector) -> dict:
+        """Bind an IntegrationConnector's ToolSpecs into ToolRegistry for ToolOrchestrator."""
+        return self.register(connector)
+
+    def execute(
+        self,
+        integration_id: str,
+        operation: str,
+        arguments: Optional[Dict[str, Any]] = None,
+        *,
+        origin: str = "local_interactive",
+    ) -> dict:
+        """Invoke a registered integration operation strictly through ToolOrchestrator."""
+        public_name = f"integration.{integration_id}.{operation}"
+        return self.orchestrator.execute(public_name, arguments or {}, origin=origin)
+
+    def get_operations(self, integration_id: str) -> List[str]:
+        with self._lock:
+            return list(self._spec_names.get(str(integration_id), ()))
+
+    def list_integrations(self) -> dict:
+        with self._lock:
+            items = [
+                {
+                    "integration_id": integration_id,
+                    "version": getattr(connector, "version", "1.0.0"),
+                    "operations": list(self._spec_names.get(integration_id, ())),
+                }
+                for integration_id, connector in sorted(self._connectors.items())
+            ]
+        return {"ok": True, "integrations": items, "count": len(items)}
 
     def health(self, integration_id: str) -> dict:
         with self._lock:
@@ -126,3 +176,18 @@ class IntegrationManager:
             integration_ids = list(self._connectors)
         for integration_id in integration_ids:
             self.unregister(integration_id)
+
+
+def register_connector_tools(
+    registry,
+    orchestrator,
+    connector: IntegrationConnector,
+    *,
+    approval_validator=None,
+) -> dict:
+    """Convenience helper to bind an IntegrationConnector via IntegrationManager."""
+    manager = IntegrationManager(registry, orchestrator, approval_validator=approval_validator)
+    result = manager.register(connector)
+    if result.get("ok"):
+        result["manager"] = manager
+    return result

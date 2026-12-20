@@ -153,11 +153,13 @@ class ExecutionEngine:
                 return self._finish(task, "partially_completed", outputs, "Task time limit reached")
             if cancel_event is not None and cancel_event.is_set():
                 return self._finish(task, "cancelled", outputs, "Task was cancelled")
-            if any(states.get(dep) not in {"succeeded", "failed", "skipped"} for dep in step.depends_on):
+            conditional_dependency = step.condition["step_id"] if step.condition else None
+            prerequisites = [dep for dep in step.depends_on if dep != conditional_dependency]
+            if any(states.get(dep) != "succeeded" for dep in prerequisites):
                 states[step.step_id] = "skipped"
                 self._persist_step(task, step, "skipped", attempts)
                 continue
-            if step.condition and states.get(step.condition["step_id"]) != step.condition["status"]:
+            if step.condition and states.get(conditional_dependency) != step.condition["status"]:
                 states[step.step_id] = "skipped"
                 self._persist_step(task, step, "skipped", attempts)
                 continue
@@ -256,6 +258,18 @@ class ExecutionEngine:
             self._complete_step(task, step, action, llm, context, outputs, states, attempts,
                                 verification=verification)
             self.lifecycle.report_step(task, step.step_id, "completed", progress=(index + 1) / max(1, total))
+        handled_failures = {
+            step.condition["step_id"] for step in ordered
+            if step.condition and step.condition["status"] == "failed"
+            and states.get(step.step_id) == "succeeded"
+        }
+        unhandled_failures = {
+            step.step_id for step in ordered if states.get(step.step_id) == "failed"
+        } - handled_failures
+        if unhandled_failures:
+            status = "partially_completed" if outputs else "failed"
+            return self._finish(task, status, outputs,
+                                "One or more failed steps had no successful recovery branch")
         return self._finish(task, "completed", outputs, "All plan steps passed their required verification")
 
     def _complete_step(self, task, step, action, llm, context, outputs, states, attempts, verification=None):

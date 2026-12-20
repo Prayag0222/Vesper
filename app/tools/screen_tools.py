@@ -1,46 +1,146 @@
 import os
+import shutil
 import subprocess
+import sys
 import tempfile
+import threading
 import uuid
 from pathlib import Path
+
+_TESSERACT_LOCK = threading.Lock()
+_TESSERACT_CHECKED = False
+_TESSERACT_AVAILABLE = False
+_RAPIDOCR_LOCK = threading.Lock()
+_RAPIDOCR_ENGINE = None
+
+
+def _has_tesseract_binary() -> bool:
+    global _TESSERACT_CHECKED, _TESSERACT_AVAILABLE
+    if _TESSERACT_CHECKED:
+        return _TESSERACT_AVAILABLE
+    with _TESSERACT_LOCK:
+        if not _TESSERACT_CHECKED:
+            _TESSERACT_AVAILABLE = bool(shutil.which("tesseract"))
+            _TESSERACT_CHECKED = True
+        return _TESSERACT_AVAILABLE
+
+
+def _should_try_pytesseract() -> bool:
+    mocked = sys.modules.get("pytesseract")
+    if mocked is not None and getattr(mocked, "__file__", None) is None:
+        return True
+    return _has_tesseract_binary()
+
+
+def _get_rapidocr_engine():
+    global _RAPIDOCR_ENGINE
+    if _RAPIDOCR_ENGINE is not None:
+        return _RAPIDOCR_ENGINE
+    with _RAPIDOCR_LOCK:
+        if _RAPIDOCR_ENGINE is None:
+            from rapidocr_onnxruntime import RapidOCR
+            _RAPIDOCR_ENGINE = RapidOCR()
+        return _RAPIDOCR_ENGINE
+
+
+def _active_chrome_metadata(title: str, process_name: str = "") -> dict | None:
+    is_chrome = (
+        "chrome" in str(title or "").casefold()
+        or str(process_name or "").casefold() == "chrome.exe"
+    )
+    if not is_chrome:
+        return None
+    try:
+        from app.tools.system_tools import _probe_chrome_cdp_tabs
+        tabs = _probe_chrome_cdp_tabs(limit=10)
+    except Exception:
+        tabs = []
+    active_tab = None
+    if tabs:
+        for tab in tabs:
+            tab_title = tab.get("title", "")
+            if tab_title and title and tab_title.casefold() in title.casefold():
+                active_tab = tab
+                break
+        if active_tab is None:
+            active_tab = tabs[0]
+    return {
+        "active": True,
+        "cdp_connected": bool(tabs),
+        "url": active_tab.get("url", "") if active_tab else "",
+        "active_tab": active_tab,
+        "tabs": tabs,
+    }
 
 
 def get_active_window():
     if os.name != "nt":
         return {"ok": True, "title": None, "window": None}
+    hwnd = 0
+    pid = 0
+    process_name = ""
+    title = None
+    bounds = None
     try:
-        import importlib
-        gw = importlib.import_module("pygetwindow")
-        window = gw.getActiveWindow()
-        if window:
-            return {
-                "ok": True,
-                "title": getattr(window, "title", None),
-                "bounds": {
+        import ctypes
+        import ctypes.wintypes
+        user32 = ctypes.windll.user32
+        hwnd = int(user32.GetForegroundWindow() or 0)
+        if hwnd:
+            pid_val = ctypes.wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid_val))
+            pid = int(pid_val.value)
+            length = user32.GetWindowTextLengthW(hwnd)
+            buffer = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, buffer, length + 1)
+            title = buffer.value
+            rect = ctypes.wintypes.RECT()
+            user32.GetWindowRect(hwnd, ctypes.byref(rect))
+            bounds = {
+                "left": rect.left, "top": rect.top,
+                "width": rect.right - rect.left,
+                "height": rect.bottom - rect.top,
+            }
+            if pid:
+                try:
+                    import psutil
+                    process_name = psutil.Process(pid).name()
+                except Exception:
+                    process_name = ""
+    except Exception:
+        pass
+    if title is None:
+        try:
+            import importlib
+            gw = importlib.import_module("pygetwindow")
+            window = gw.getActiveWindow()
+            if window:
+                title = getattr(window, "title", None)
+                bounds = {
                     "left": getattr(window, "left", None),
                     "top": getattr(window, "top", None),
                     "width": getattr(window, "width", None),
                     "height": getattr(window, "height", None),
-                },
-            }
-        return {"ok": True, "title": None, "window": None}
-    except Exception:
-        try:
-            import ctypes
-            import ctypes.wintypes
-            hwnd = ctypes.windll.user32.GetForegroundWindow()
-            length = ctypes.windll.user32.GetWindowTextLengthW(hwnd)
-            buffer = ctypes.create_unicode_buffer(length + 1)
-            ctypes.windll.user32.GetWindowTextW(hwnd, buffer, length + 1)
-            rect = ctypes.wintypes.RECT()
-            ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(rect))
-            return {"ok": True, "title": buffer.value,
-                    "bounds": {"left": rect.left, "top": rect.top,
-                               "width": rect.right - rect.left,
-                               "height": rect.bottom - rect.top}}
+                }
         except Exception:
             return {"ok": True, "title": None, "window": None,
                     "note": "Active-window package unavailable"}
+    if title is None and bounds is None:
+        return {"ok": True, "title": None, "window": None}
+    info = {
+        "ok": True,
+        "title": title,
+        "bounds": bounds,
+        "hwnd": hwnd,
+        "pid": pid,
+        "process_name": process_name,
+    }
+    chrome_meta = _active_chrome_metadata(title or "", process_name)
+    if chrome_meta is not None:
+        info["chrome"] = chrome_meta
+        if chrome_meta.get("url"):
+            info["chrome_url"] = chrome_meta["url"]
+    return info
 
 
 def _capture_screen_native(region=None):
@@ -179,36 +279,55 @@ def read_screen(region=None, language: str = "eng", save_path: str = ""):
         return {"ok": False, "captured": True,
                 "error": "Screen image could not be made available to OCR",
                 "active_window": capture.get("active_window")}
+    active_window = capture.get("active_window")
+    chrome_meta = None
+    if isinstance(active_window, dict):
+        chrome_meta = active_window.get("chrome")
+        if chrome_meta is None:
+            chrome_meta = _active_chrome_metadata(
+                active_window.get("title") or "",
+                active_window.get("process_name") or "",
+            )
+            if chrome_meta is not None:
+                active_window = {**active_window, "chrome": chrome_meta}
+                if chrome_meta.get("url"):
+                    active_window["chrome_url"] = chrome_meta["url"]
     try:
+        if _should_try_pytesseract():
+            try:
+                import importlib
+                pytesseract = importlib.import_module("pytesseract")
+                pillow = importlib.import_module("PIL")
+                Image = pillow.Image
+                with Image.open(path) as image:
+                    text = pytesseract.image_to_string(image, lang=str(language or "eng")).strip()
+                result = {"ok": True, "captured": True, "ocr": "available",
+                          "text": text[:12000], "active_window": active_window}
+                if chrome_meta is not None:
+                    result["chrome"] = chrome_meta
+                if requested_path:
+                    result["path"] = path
+                return result
+            except Exception:
+                pass
         try:
-            import importlib
-            pytesseract = importlib.import_module("pytesseract")
-            pillow = importlib.import_module("PIL")
-            Image = pillow.Image
-            with Image.open(path) as image:
-                text = pytesseract.image_to_string(image, lang=str(language or "eng")).strip()
-            result = {"ok": True, "captured": True, "ocr": "available",
-                      "text": text[:12000], "active_window": capture.get("active_window")}
-            if requested_path:
-                result["path"] = path
-            return result
-        except Exception:
-            pass
-        try:
-            from rapidocr_onnxruntime import RapidOCR
-            engine = RapidOCR()
+            engine = _get_rapidocr_engine()
             result, _ = engine(path)
             text = "\n".join(str(line[1]) for line in (result or []) if len(line) > 1).strip()
             output = {"ok": True, "captured": True, "ocr": "rapidocr",
-                      "text": text[:12000], "active_window": capture.get("active_window")}
+                      "text": text[:12000], "active_window": active_window}
+            if chrome_meta is not None:
+                output["chrome"] = chrome_meta
             if requested_path:
                 output["path"] = path
             return output
         except Exception:
             output = {"ok": True, "captured": True, "ocr": "unavailable",
-                      "text": "", "active_window": capture.get("active_window"),
+                      "text": "", "active_window": active_window,
                       "error": ("OCR unavailable; image was saved" if requested_path else
                                 "OCR unavailable; temporary image was discarded")}
+            if chrome_meta is not None:
+                output["chrome"] = chrome_meta
             if requested_path:
                 output["path"] = path
             return output

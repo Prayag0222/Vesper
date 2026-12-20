@@ -3,14 +3,23 @@ import logging
 import math
 import re
 from datetime import datetime, timezone
+from typing import Optional
 
 
 logger = logging.getLogger(__name__)
 
 
 class MemoryExtractor:
-    def __init__(self, ollama_client):
+    def __init__(
+        self,
+        ollama_client,
+        *,
+        extraction_model: Optional[str] = None,
+        extraction_timeout_seconds: Optional[int] = None,
+    ):
         self.ollama_client = ollama_client
+        self.extraction_model = extraction_model
+        self.extraction_timeout_seconds = extraction_timeout_seconds
 
     def extract(self, user_message: str):
         prompt = f"""
@@ -279,6 +288,8 @@ class MemoryExtractor:
                 response = generate_for_task(
                     messages=messages,
                     task="memory_extraction",
+                    explicit_model=self.extraction_model,
+                    timeout_seconds=self.extraction_timeout_seconds,
                 )
             else:
                 response = self.ollama_client.generate(messages=messages)

@@ -1,0 +1,22 @@
+{
+  "id": "chat-simple",
+  "name": "Chat Simple",
+  "version": "1.0.0",
+  "description": "Minimal conversational assistant — greetings, short turns, direct LLM chat. No agents, no tools, no internet.",
+  "preset_type": "chat",
+  "enabled_agents": [],
+  "disabled_agents": ["coding_agent", "browser_agent", "research_agent", "system_agent", "morning_digest_agent"],
+  "allowed_tools": ["think"],
+  "blocked_tools": ["web_search", "visit_url", "research_topic", "sandbox_run_python", "codeact_python"],
+  "enable_cloud_fallback": false,
+  "enable_internet_tools": false,
+  "enable_google_connectors": false,
+  "enable_mcp": false,
+  "enable_skills_marketplace": false,
+  "enable_proactive_suggestions": false,
+  "voice_mode": "local-only",
+  "address_user_as": "Sir",
+  "personality_style": "concise",
+  "learning_enabled": true,
+  "dynamic_agent_creation": true
+}

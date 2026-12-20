@@ -13,7 +13,9 @@ from app.tools.filesystem.path_validation import (
     path_chain_has_reparse as _path_chain_has_reparse,
     protected_delete_target as _protected_delete_target_module,
     is_sensitive_path as _is_sensitive_path,
+    normalize_drive_path,
 )
+from app.tools.filesystem.errors import classify_os_error as _classify_os_error
 from app.tools.filesystem.locking import (
     acquire_file_lock as _acquire_file_lock,
     canonical_lock_path as _canonical_lock_path,
@@ -54,26 +56,7 @@ def read_clipboard():
         return {"ok": False, "error": "Clipboard unavailable"}
 
 
-def normalize_drive_path(path: str = ""):
-    value = str(path or "").strip()
-    aliases = {"d drive": "D:\\", "day drive": "D:\\", "dee drive": "D:\\",
-               "c drive": "C:\\", "see drive": "C:\\"}
-    lowered = value.lower()
-    if lowered in aliases:
-        return aliases[lowered]
-    if lowered.startswith(("d:", "d drive", "day drive", "dee drive")):
-        value = "D:\\" + value.split(None, 1)[1] if len(value.split(None, 1)) > 1 else "D:\\"
-    elif lowered.startswith(("c:", "c drive", "see drive")):
-        value = "C:\\" + value.split(None, 1)[1] if len(value.split(None, 1)) > 1 else "C:\\"
-    return value
-
-
 def _get_shell_folder(folder_name: str):
-    known_folder_ids = {
-        "Desktop": "{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}",
-        "Personal": "{FDD39AD0-238F-46AF-AADB-BD62775D1DFD}",
-        "Downloads": "{374DE290-5F5B-4D7A-8FAD-BB8D4E3F1B4E}",
-    }
     if os.name != "nt":
         return None
     buffer = ctypes.create_unicode_buffer(1024)
@@ -129,7 +112,9 @@ def _safe_user_roots():
     roots = list(dict.fromkeys(root.resolve() for root in roots))
     drive_d = Path("D:/")
     if drive_d.exists():
-        roots.append(drive_d)
+        resolved_d = drive_d.resolve()
+        if resolved_d not in roots:
+            roots.append(resolved_d)
     return roots
 
 
@@ -137,12 +122,15 @@ def list_folder(path: str = "", limit: int = 200):
     if not path:
         roots = _safe_user_roots()
         entries = []
+        seen = set()
         for root in roots:
-            entries.append({"name": root.name or str(root), "path": str(root), "type": "folder"})
-        drive_d = Path("D:/")
-        if drive_d.exists():
-            entries.append({"name": "D:", "path": "D:/", "type": "folder"})
+            resolved = root.resolve()
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            entries.append({"name": resolved.name or str(resolved), "path": str(resolved), "type": "folder"})
         return {"ok": True, "entries": entries, "count": len(entries)}
+    path = normalize_drive_path(path)
     target = Path(path).expanduser().resolve()
     if _is_blocked(target):
         return {"ok": False, "error": "Blocked path"}
@@ -175,7 +163,8 @@ def list_folder(path: str = "", limit: int = 200):
 def search_files(query: str = "", root: str = "", limit: int = 100):
     query = str(query or "").strip().lower()
     limit = max(1, min(500, int(limit)))
-    roots = [Path(root).expanduser()] if root else _safe_user_roots()
+    normalized_root = normalize_drive_path(root) if root else ""
+    roots = [Path(normalized_root).expanduser()] if normalized_root else _safe_user_roots()
     matches = []
     for base in roots:
         try:
@@ -204,6 +193,7 @@ def search_files(query: str = "", root: str = "", limit: int = 100):
 def read_file(path: str = "", max_chars: int = 20000, confirmed: bool = False):
     if not path:
         return {"ok": False, "error": "File path is required"}
+    path = normalize_drive_path(path)
     target = Path(path).expanduser().resolve()
     if _is_blocked(target):
         return {"ok": False, "error": "Blocked path"}
@@ -242,9 +232,10 @@ def read_file(path: str = "", max_chars: int = 20000, confirmed: bool = False):
 def write_file(path: str = "", text: str = "", append: bool = False, confirmed: bool = False,
                expected_hash: Optional[str] = None, expected_sha256: Optional[str] = None,
                expected_content: Optional[bytes] = None, lock_timeout: Optional[float] = None):
-    target = Path(path).expanduser().resolve()
     if not path:
         return {"ok": False, "error": "File path is required"}
+    path = normalize_drive_path(path)
+    target = Path(path).expanduser().resolve()
     if _is_blocked(target):
         return {"ok": False, "error": "Blocked path"}
     if not target.exists():
@@ -271,6 +262,7 @@ def create_directory(path: str = "", confirmed: bool = False):
     if not path:
         return {"ok": False, "status": "failed", "operation": operation,
                 "error": "Directory path is required", "error_code": "invalid_path"}
+    path = normalize_drive_path(path)
     target = Path(path).expanduser().resolve()
     if _is_blocked(target):
         return {"ok": False, "status": "failed", "operation": operation,
@@ -310,6 +302,7 @@ def create_directory(path: str = "", confirmed: bool = False):
 def create_file(path: str = "", text: str = "", confirmed: bool = False):
     if not path:
         return {"ok": False, "error": "File path is required"}
+    path = normalize_drive_path(path)
     target = Path(path).expanduser().resolve()
     if _is_blocked(target):
         return {"ok": False, "error": "Blocked path"}
@@ -434,6 +427,7 @@ def create_file(path: str = "", text: str = "", confirmed: bool = False):
 def inspect_file(path: str = "", confirmed: bool = False):
     if not path:
         return {"ok": False, "error": "File path is required"}
+    path = normalize_drive_path(path)
     target = Path(path).expanduser().resolve()
     if _is_blocked(target):
         return {"ok": False, "error": "Blocked path"}
@@ -459,6 +453,7 @@ def extract_pdf_text(path: str = "", max_pages: int = 20, chunk_chars: int = 400
                      confirmed: bool = False):
     if not path:
         return {"ok": False, "error": "PDF path is required"}
+    path = normalize_drive_path(path)
     target = Path(path).expanduser().resolve()
     if _is_blocked(target):
         return {"ok": False, "error": "Blocked path"}

@@ -1,0 +1,18 @@
+[
+  {
+    "language": "english",
+    "model_load_s": 1.8428,
+    "sample_rate": 22050,
+    "first_audio_s": 0.105,
+    "total_s": 0.2071,
+    "generated_audio_duration_s": 3.0186
+  },
+  {
+    "language": "hindi",
+    "model_load_s": 1.9751,
+    "sample_rate": 22050,
+    "first_audio_s": 0.0443,
+    "total_s": 0.2237,
+    "generated_audio_duration_s": 4.8994
+  }
+]

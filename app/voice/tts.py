@@ -16,6 +16,12 @@ import sounddevice as sd
 from piper import PiperVoice
 from app.voice.text_normalizer import normalize_for_speech
 from app.core.config import settings
+from app.voice.providers.registry import (
+    DEFAULT_ENGLISH_PIPER_PATH,
+    DEFAULT_HINDI_PIPER_PATH,
+    NoProviderSelectedError,
+    TTSProviderRegistry,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -59,13 +65,9 @@ class TextToSpeech:
     # VOICE CONFIGURATION
     # --------------------------------------------------
 
-    ENGLISH_VOICE_PATH = Path(
-        r"D:\Edith\en_US-lessac-medium.onnx"
-    )
+    ENGLISH_VOICE_PATH = DEFAULT_ENGLISH_PIPER_PATH
 
-    HINDI_VOICE_PATH = Path(
-        r"D:\Edith\models\tts\hindi\hi_IN-priyamvada-medium.onnx"
-    )
+    HINDI_VOICE_PATH = DEFAULT_HINDI_PIPER_PATH
 
     AUDIO_QUEUE_SIZE = 4
     QUEUE_TIMEOUT = 0.1
@@ -78,6 +80,7 @@ class TextToSpeech:
         self,
         voice_path: Optional[str] = None,
         hindi_voice_path: Optional[str] = None,
+        tts_registry: Optional[TTSProviderRegistry] = None,
     ):
 
         # Optional arguments preserve compatibility with
@@ -92,51 +95,68 @@ class TextToSpeech:
 
         self._speech_lock = threading.Lock()
         self._closed = False
+        self._tts_registry = tts_registry
         self._pocket_hindi_model = None
         self._pocket_hindi_loaded = False
+        self._cancel_event: Optional[threading.Event] = None
 
         self.output_stream = None
 
-        # Validate both models before initializing Piper.
-        for path in (
-            self.english_voice_path,
-            self.hindi_voice_path,
-        ):
+        if self._tts_registry is not None:
+            # Modular provider path: providers own their own model loading.
+            # Do not eagerly load legacy Piper weights.
+            self.english_voice = None
+            self.hindi_voice = None
+            self.voice = None
+            selected = self._tts_registry.selected()
+            self.english_sample_rate = (
+                int(selected.capabilities.sample_rate)
+                if selected is not None
+                else 22050
+            )
+            self.hindi_sample_rate = self.english_sample_rate
+            self.sample_rate = self.english_sample_rate
+        else:
+            # Validate both models before initializing Piper.
+            for path in (
+                self.english_voice_path,
+                self.hindi_voice_path,
+            ):
 
-            if not path.is_file():
-                raise FileNotFoundError(
-                    f"Piper voice model not found: {path}"
-                )
+                if not path.is_file():
+                    raise FileNotFoundError(
+                        f"Piper voice model not found: {path}"
+                    )
 
-        print("[TTS] Loading English Lessac voice...")
+            print("[TTS] Loading English Lessac voice...")
 
-        self.english_voice = PiperVoice.load(
-            model_path=str(self.english_voice_path),
-            use_cuda=False,
-        )
+            self.english_voice = PiperVoice.load(
+                model_path=str(self.english_voice_path),
+                use_cuda=False,
+            )
 
-        print("[TTS] Loading Hindi Priyamvada voice...")
+            print("[TTS] Loading Hindi Priyamvada voice...")
 
-        self.hindi_voice = PiperVoice.load(
-            model_path=str(self.hindi_voice_path),
-            use_cuda=False,
-        )
+            self.hindi_voice = PiperVoice.load(
+                model_path=str(self.hindi_voice_path),
+                use_cuda=False,
+            )
 
-        # Keep the existing self.voice attribute pointing
-        # to the English model for compatibility.
-        self.voice = self.english_voice
+            # Keep the existing self.voice attribute pointing
+            # to the English model for compatibility.
+            self.voice = self.english_voice
 
-        self.english_sample_rate = (
-            self.english_voice.config.sample_rate
-        )
+            self.english_sample_rate = (
+                self.english_voice.config.sample_rate
+            )
 
-        self.hindi_sample_rate = (
-            self.hindi_voice.config.sample_rate
-        )
+            self.hindi_sample_rate = (
+                self.hindi_voice.config.sample_rate
+            )
 
-        # Both models currently use 22050 Hz.
-        # English sample rate is the playback stream rate.
-        self.sample_rate = self.english_sample_rate
+            # Both models currently use 22050 Hz.
+            # English sample rate is the playback stream rate.
+            self.sample_rate = self.english_sample_rate
 
         try:
 
@@ -167,6 +187,12 @@ class TextToSpeech:
             f"[TTS] English: {self.english_sample_rate} Hz | "
             f"Hindi: {self.hindi_sample_rate} Hz"
         )
+
+    @property
+    def last_tts_decision(self):
+        """Return the most recent TTS :class:`RoutingDecision`, if any."""
+        registry = getattr(self, "_tts_registry", None)
+        return registry.last_decision if registry is not None else None
 
     # --------------------------------------------------
     # LANGUAGE DETECTION
@@ -436,7 +462,49 @@ class TextToSpeech:
                         continue
 
                     position_sent = False
-                    is_hindi = self._contains_hindi(text)
+                    tts_registry = getattr(self, "_tts_registry", None)
+
+                    if tts_registry is not None:
+                        # Modular provider path: synthesize through the selected
+                        # provider with bounded offline fallback.
+                        try:
+                            for audio, source_rate in tts_registry.synthesize_with_fallback(
+                                clean_text
+                            ):
+                                if stop_event.is_set():
+                                    break
+                                audio = np.asarray(audio, dtype=np.float32).reshape(-1)
+                                if audio.size == 0:
+                                    continue
+                                audio = self._resample_audio(
+                                    audio,
+                                    source_rate,
+                                    self.sample_rate,
+                                )
+                                if not position_sent and speech_position is not None:
+                                    if not put_audio(speech_position):
+                                        break
+                                    position_sent = True
+                                if not put_audio(audio):
+                                    break
+                        except NoProviderSelectedError:
+                            pass
+                        decision = getattr(tts_registry, "last_decision", None)
+                        if decision is not None:
+                            logger.info(
+                                "TTS turn | provider=%s model=%s voice=%s "
+                                "language=%s mode=%s offline=%s fallback=%s",
+                                decision.provider,
+                                decision.model,
+                                decision.voice,
+                                decision.language,
+                                decision.mode,
+                                decision.offline,
+                                decision.fallback_used,
+                            )
+                        continue
+
+                    is_hindi = self._contains_hindi(clean_text)
                     edge_audio = self._try_edge_tts(clean_text, is_hindi)
 
                     if edge_audio is not None:
@@ -494,7 +562,7 @@ class TextToSpeech:
                                 break
                         continue
 
-                    selected_voice, source_rate, language = self._select_voice(text)
+                    selected_voice, source_rate, language = self._select_voice(clean_text)
                     if selected_voice is None:
                         continue
                     print(f"[TTS] Speaking: {language}")
@@ -533,17 +601,38 @@ class TextToSpeech:
         finally:
 
             # Signal the playback consumer that generation ended.
-            if not stop_event.is_set():
+            if stop_event.is_set():
+                while True:
+                    try:
+                        speech_queue.get_nowait()
+                        speech_queue.task_done()
+                    except queue.Empty:
+                        break
+            else:
                 put_audio(None)
 
     # --------------------------------------------------
     # STREAMING PLAYBACK
     # --------------------------------------------------
 
+    def cancel(self) -> None:
+        """Cancel any active streaming synthesis and playback."""
+
+        cancel_event = getattr(self, "_cancel_event", None)
+        if cancel_event is not None:
+            cancel_event.set()
+        output_stream = getattr(self, "output_stream", None)
+        if output_stream is not None and hasattr(output_stream, "abort"):
+            try:
+                output_stream.abort()
+            except Exception:
+                pass
+
     def speak_stream(
         self,
         speech_queue,
         on_speech_progress: Callable[[int, int], None] | None = None,
+        cancel_event: Optional[threading.Event] = None,
     ):
         """
         Synthesize and play speech concurrently.
@@ -566,11 +655,17 @@ class TextToSpeech:
                     "Audio output stream is not initialized."
                 )
 
+            if getattr(output_stream, "active", True) is False and hasattr(
+                output_stream, "start"
+            ):
+                output_stream.start()
+
             audio_queue = queue.Queue(
                 maxsize=self.AUDIO_QUEUE_SIZE
             )
 
-            stop_event = threading.Event()
+            stop_event = cancel_event if cancel_event is not None else threading.Event()
+            self._cancel_event = stop_event
             errors = []
             playback_started = time.perf_counter()
             first_audio_ms = None
@@ -593,9 +688,12 @@ class TextToSpeech:
 
             try:
 
-                while True:
+                while not stop_event.is_set():
 
-                    audio = audio_queue.get()
+                    try:
+                        audio = audio_queue.get(timeout=self.QUEUE_TIMEOUT)
+                    except queue.Empty:
+                        continue
 
                     if audio is None:
                         break
@@ -634,7 +732,15 @@ class TextToSpeech:
                 if playback_error is not None:
                     stop_event.set()
 
+                # Drain audio_queue so producer cannot block on put_audio()
+                while not audio_queue.empty():
+                    try:
+                        audio_queue.get_nowait()
+                    except queue.Empty:
+                        break
+
                 producer.join()
+                self._cancel_event = None
                 first_audio_label = (
                     "n/a"
                     if first_audio_ms is None
@@ -689,6 +795,8 @@ class TextToSpeech:
         Stop playback and release both voice models.
         """
 
+        self.cancel()
+
         with self._speech_lock:
 
             if self._closed:
@@ -709,5 +817,9 @@ class TextToSpeech:
             self.english_voice = None
             self.hindi_voice = None
             self.voice = None
+
+            tts_registry = getattr(self, "_tts_registry", None)
+            if tts_registry is not None:
+                tts_registry.close_all()
 
         print("[TTS] Both Piper voices closed.")

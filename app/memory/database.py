@@ -7,7 +7,7 @@ from app.core.config import settings
 
 
 DATABASE_PATH = Path(settings.EDITH_DB_PATH).expanduser()
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 _INITIALIZATION_LOCK = threading.RLock()
 _REQUIRED_TABLES = {
@@ -131,9 +131,107 @@ def _schema_is_current(connection):
     ).issubset(objects)
 
 
+def _migrate_legacy_outcome_check(connection):
+    """Rebuild experience_traces when it still carries the legacy four-value
+    CHECK constraint on task_outcome. SQLite cannot ALTER a CHECK constraint,
+    so we rebuild the table with the expanded eight-value constraint."""
+    legacy_outcome_check = connection.execute(
+        """
+        SELECT sql FROM sqlite_master
+        WHERE type='table' AND name='experience_traces'
+        """
+    ).fetchone()
+    if (
+        legacy_outcome_check is not None
+        and "'partially_succeeded'" in legacy_outcome_check["sql"]
+        and "'partially_completed'" not in legacy_outcome_check["sql"]
+    ):
+        connection.execute("""
+            CREATE TABLE experience_traces_new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT,
+                user_message_id INTEGER REFERENCES messages(id)
+                    ON DELETE SET NULL,
+                assistant_message_id INTEGER REFERENCES messages(id)
+                    ON DELETE SET NULL,
+                started_at TEXT NOT NULL,
+                ended_at TEXT NOT NULL,
+                duration_ms REAL NOT NULL,
+                status TEXT NOT NULL CHECK (
+                    status IN ('success', 'empty', 'error')
+                ),
+                response_status TEXT CHECK (
+                    response_status IN ('generated', 'failed')
+                ),
+                task_outcome TEXT NOT NULL DEFAULT 'unknown' CHECK (
+                    task_outcome IN (
+                        'unknown', 'succeeded', 'failed',
+                        'partially_completed', 'awaiting_clarification',
+                        'awaiting_authorization', 'cancelled',
+                        'timed_out'
+                    )
+                ),
+                outcome_evidence TEXT,
+                error_type TEXT,
+                tool_names TEXT NOT NULL DEFAULT '[]',
+                user_feedback TEXT,
+                task_summary TEXT,
+                result_summary TEXT,
+                task_id TEXT,
+                model_provider TEXT,
+                model_name TEXT,
+                agent_name TEXT,
+                strategy_name TEXT,
+                recovery_attempts INTEGER NOT NULL DEFAULT 0,
+                execution_evidence TEXT,
+                resource_metrics TEXT
+            )
+        """)
+        connection.execute("""
+            INSERT INTO experience_traces_new (
+                id, session_id, user_message_id, assistant_message_id,
+                started_at, ended_at, duration_ms, status,
+                response_status, task_outcome, outcome_evidence,
+                error_type, tool_names, user_feedback, task_summary,
+                result_summary, task_id, model_provider, model_name,
+                agent_name, strategy_name, recovery_attempts,
+                execution_evidence, resource_metrics
+            )
+            SELECT
+                id, session_id, user_message_id, assistant_message_id,
+                started_at, ended_at, duration_ms, status,
+                response_status, task_outcome, outcome_evidence,
+                error_type, tool_names, user_feedback, task_summary,
+                result_summary, task_id, model_provider, model_name,
+                agent_name, strategy_name, recovery_attempts,
+                execution_evidence, resource_metrics
+            FROM experience_traces
+        """)
+        connection.execute("DROP TABLE experience_traces")
+        connection.execute(
+            "ALTER TABLE experience_traces_new RENAME TO experience_traces"
+        )
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS idx_experience_traces_session
+            ON experience_traces(session_id, id)
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS idx_experience_traces_started_at
+            ON experience_traces(started_at)
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS idx_experience_traces_task_id
+            ON experience_traces(task_id, id)
+        """)
+
+
 def _initialize_schema(connection):
     with _INITIALIZATION_LOCK:
+        # Always migrate legacy CHECK constraints, even on a schema that is
+        # already current: an existing database may have user_version = 16 but
+        # still carry the old four-value task_outcome CHECK constraint.
         if _schema_is_current(connection):
+            _migrate_legacy_outcome_check(connection)
             return
 
         connection.execute("BEGIN IMMEDIATE")
@@ -174,6 +272,8 @@ def _initialize_schema(connection):
                         ON DELETE SET NULL,
                     valid_from TEXT,
                     valid_to TEXT,
+                    session_id TEXT,
+                    consumed_at TEXT,
                     status TEXT NOT NULL DEFAULT 'current'
                 )
             """)
@@ -291,6 +391,24 @@ def _initialize_schema(connection):
                        CHECK (evidence_role IN ('supporting', 'contradictory'))"""
                 )
 
+            # Phase T-06: structured memories gained session scoping and one-shot
+            # consumption tracking. Additive columns keep existing databases
+            # working — retrieval falls back gracefully when the columns are absent.
+            structured_columns = {
+                row["name"]
+                for row in connection.execute(
+                    "PRAGMA table_info(structured_memories)"
+                )
+            }
+            if "session_id" not in structured_columns:
+                connection.execute(
+                    "ALTER TABLE structured_memories ADD COLUMN session_id TEXT"
+                )
+            if "consumed_at" not in structured_columns:
+                connection.execute(
+                    "ALTER TABLE structured_memories ADD COLUMN consumed_at TEXT"
+                )
+
             # Agent execution traces are separate from user memory. By default
             # they retain operational metadata only; raw text capture is opt-in
             # at the ExperienceStore API boundary.
@@ -314,7 +432,9 @@ def _initialize_schema(connection):
                     task_outcome TEXT NOT NULL DEFAULT 'unknown' CHECK (
                         task_outcome IN (
                             'unknown', 'succeeded', 'failed',
-                            'partially_succeeded'
+                            'partially_completed', 'awaiting_clarification',
+                            'awaiting_authorization', 'cancelled',
+                            'timed_out'
                         )
                     ),
                     outcome_evidence TEXT,
@@ -366,6 +486,11 @@ def _initialize_schema(connection):
                 END
                 WHERE response_status IS NULL AND status IN ('success', 'error')
             """)
+
+            # Migrate existing databases that still carry the legacy CHECK
+            # constraint restricting task_outcome to the old four values.
+            _migrate_legacy_outcome_check(connection)
+
             connection.execute("""
                 CREATE INDEX IF NOT EXISTS idx_experience_traces_session
                 ON experience_traces(session_id, id)

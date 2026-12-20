@@ -88,3 +88,16 @@ available for memory and experience references on plans and decisions.
 proposals and approval, dependencies, uncertainty and blockers, evidence-gated
 completion, progress history, overdue dates, replanning, decisions, and schema
 migration compatibility.
+
+
+---
+
+## LLM-Guided File Organization (`app/planning/file_organization.py`)
+
+Plans semantic file organization without hardcoded filename-to-folder sorting, using `ToolOrchestrator`, `PermissionManager`, filesystem tools, and read-only verification:
+
+1. Resolves and authorizes the organization root.
+2. Discovers bounded folders/files via `list_folder` and collects bounded previews via `inspect_file` / `read_file`.
+3. Sends one JSON planning pass to `generate_for_task` (for Ollama `/api/chat`, uses native JSON Schema `format` with at most one correction pass on schema/path validation failure).
+4. Validates the plan locally against approved roots, discovery evidence, conflicts, and dependency rules. Supported operations are `create_directory`, `move_file`, and `move_directory` (no overwrites, shell commands, or paths outside approved roots).
+5. Dispatches through `ToolOrchestrator` (retaining central confirmation requirements; LLM-supplied `confirmed=true` cannot bypass authorization) and independently verifies via read-only tools.

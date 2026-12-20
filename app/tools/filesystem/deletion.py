@@ -8,6 +8,7 @@ from app.tools.filesystem.path_validation import (
     path_chain_has_reparse as _path_chain_has_reparse,
     protected_delete_target as _protected_delete_target_module,
     is_sensitive_path as _is_sensitive_path,
+    normalize_drive_path,
 )
 from app.tools.filesystem.locking import (
     acquire_file_lock as _acquire_file_lock,
@@ -54,6 +55,7 @@ def delete_file(path: str = "", confirmed: bool = False):
     if not path:
         return {"ok": False, "status": "failed", "operation": operation,
                 "error": "File path is required", "error_code": "invalid_path"}
+    path = normalize_drive_path(path)
     target = Path(path).expanduser().resolve()
     if _protected_delete_target(target):
         return {"ok": False, "status": "failed", "operation": operation,
@@ -108,6 +110,7 @@ def delete_directory(path: str = "", recursive: bool = False, confirmed: bool = 
     if not path:
         return {"ok": False, "status": "failed", "operation": operation,
                 "error": "Directory path is required", "error_code": "invalid_path"}
+    path = normalize_drive_path(path)
     target = Path(path).expanduser().resolve()
     if _protected_delete_target(target):
         return {"ok": False, "status": "failed", "operation": operation,

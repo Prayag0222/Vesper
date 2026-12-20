@@ -77,6 +77,7 @@ class StructuredMemoryService:
         source_message_id=None,
         valid_from=None,
         valid_to=None,
+        session_id=None,
     ):
 
         if not all(
@@ -110,6 +111,7 @@ class StructuredMemoryService:
             source_message_id=source_message_id,
             valid_from=valid_from,
             valid_to=valid_to,
+            session_id=session_id,
         )
 
         self._index_embedding(memory_id, memory_type, key, value)
@@ -172,10 +174,26 @@ class StructuredMemoryService:
         self,
         memory_type: str,
         key: str,
+        session_id=None,
     ):
         return find_structured_memory(
             memory_type,
             key,
+            session_id=session_id,
+        )
+
+    def consume(
+        self,
+        memory_type: str,
+        key: str,
+        session_id=None,
+    ):
+        """Mark a structured memory as consumed (for one-shot instructions)."""
+        from app.memory.structured_store import consume_structured_memory
+        return consume_structured_memory(
+            memory_type,
+            key,
+            session_id=session_id,
         )
 
     def get_history(self, memory_type: str, key: str):

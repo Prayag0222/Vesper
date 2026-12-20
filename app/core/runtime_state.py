@@ -33,6 +33,14 @@ class ModelDescriptor:
     context_capacity: int | None = None
     modalities: tuple[str, ...] = ()
     hardware_requirements: dict = field(default_factory=dict)
+    # Where the descriptor's metadata was last learned from. Empty means the
+    # entry was only configured from settings and has not been refreshed from a
+    # live provider API. Values like "ollama:api_tags", "groq:models",
+    # "gemini:models", "configured:default".
+    metadata_source: str = ""
+    # Whether the model supports streaming. Never inferred; only set when a live
+    # provider API reports it. Unknown stays False.
+    supports_streaming: bool = False
 
     @property
     def key(self) -> str:

@@ -16,10 +16,28 @@ TOOL_DOMAINS = frozenset({
     "system", "processes", "applications", "filesystem", "terminal",
     "desktop", "browser", "development", "network", "packages",
     "integrations", "media", "writing", "general", "test", "permissions",
-    "files", "screen", "mcp",
+    "files", "screen", "mcp", "sandbox",
 })
 MAX_TOOL_PAYLOAD_BYTES = 1_048_576
 MAX_TOOL_TIMEOUT_SECONDS = 300.0
+DEFAULT_SCHEMA_LIMIT = 8
+
+# Literal domain keywords used as one relevance signal (never the sole signal).
+# Kept as module-level state so it can be reused by discover_relevant().
+_DOMAIN_WORDS = {
+    "system": ("system", "battery", "cpu", "ram", "volume", "brightness", "process", "shutdown", "restart", "sleep", "lock", "environment", "hardware", "installed apps", "runtime", "resource", "reminder", "alarm", "switch", "model"),
+    "processes": ("process", "task manager", "pid"),
+    "applications": ("application", "app", "launch", "open", "focus", "camera"),
+    "filesystem": ("file", "folder", "pdf", "document", "delete", "move", "search", "drive", "d:", "rename"),
+    "browser": ("google", "search", "youtube", "website", "browser", "tab", "scroll", "url", "chrome", "headless", "web", "internet"),
+    "media": ("music", "song", "track", "play", "pause", "mute", "unmute", "next", "previous"),
+    "writing": ("write", "draft", "paragraph", "compose", "insert", "paste", "type"),
+    "desktop": ("screen", "capture", "desktop", "window", "ocr", "visible", "monitor", "scan"),
+    "integrations": ("mcp", "server", "integration", "plugin"),
+    "permissions": ("confirm", "confirmation", "approve", "approved", "yes", "reject", "cancel"),
+}
+# Fallback domains when a query matches nothing specific.
+_DEFAULT_FALLBACK_DOMAINS = frozenset({"system", "browser", "media", "writing", "filesystem", "desktop"})
 
 
 def validate_schema(schema: dict, *, root: str = "schema") -> None:
@@ -97,6 +115,8 @@ def validate_value(schema: dict, value: Any, path: str = "value") -> None:
     if "enum" in schema and value not in schema["enum"]:
         raise ValueError(f"Argument '{path}' must be one of {schema['enum']}")
     if kind == "string":
+        if not isinstance(value, str):
+            raise ValueError(f"Argument '{path}' expected string, got {type(value).__name__}")
         if len(value) < schema.get("minLength", 0):
             raise ValueError(f"Argument '{path}' length < {schema['minLength']}")
         if len(value) > schema.get("maxLength", math.inf):
@@ -104,11 +124,17 @@ def validate_value(schema: dict, value: Any, path: str = "value") -> None:
         if "pattern" in schema and not re.search(schema["pattern"], value):
             raise ValueError(f"Argument '{path}' does not match its required pattern")
     if kind in {"integer", "number"}:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"Argument '{path}' expected {kind}, got {type(value).__name__}")
+        if kind == "number" and not math.isfinite(value):
+            raise ValueError(f"Argument '{path}' expected finite number, got {type(value).__name__}")
         if value < schema.get("minimum", -math.inf):
             raise ValueError(f"Argument '{path}' < {schema['minimum']}")
         if value > schema.get("maximum", math.inf):
             raise ValueError(f"Argument '{path}' > {schema['maximum']}")
     if kind == "object":
+        if not isinstance(value, dict):
+            raise ValueError(f"Argument '{path}' expected object, got {type(value).__name__}")
         properties = schema.get("properties", {})
         if any(not isinstance(name, str) for name in value):
             raise ValueError(f"Argument '{path}' has a non-string property name")
@@ -126,6 +152,8 @@ def validate_value(schema: dict, value: Any, path: str = "value") -> None:
         if len(value) > schema.get("maxProperties", math.inf):
             raise ValueError(f"Argument '{path}' has too many properties")
     if kind == "array":
+        if not isinstance(value, list):
+            raise ValueError(f"Argument '{path}' expected array, got {type(value).__name__}")
         if len(value) < schema.get("minItems", 0):
             raise ValueError(f"Argument '{path}' has too few items")
         if len(value) > schema.get("maxItems", math.inf):
@@ -281,42 +309,162 @@ class ToolRegistry:
         with self._lock:
             return [spec.descriptor() for spec in self._tools.values()]
 
-    def schemas(self, query: str = "", *, limit: Optional[int] = 5) -> List[Dict[str, Any]]:
+    def _relevance_score(self, spec: "ToolSpec", query: str, domains: set[str]) -> float:
+        """Score a spec's relevance to a query (0.0 = none, higher = more relevant).
+
+        Keyword overlap is the dominant signal so tools whose keywords match
+        the query consistently outrank tools that merely share a domain.
+        Domain matching is a secondary signal, weighted by how many domain
+        keywords the query contains. No LLM call is involved.
+        """
+        score = 0.0
+        query_lower = query.lower()
+
+        # Keyword overlap against the query (dominant signal).
+        score += sum(5.0 for word in spec.keywords if word.lower() in query_lower)
+
+        # Domain match via keyword filtering (secondary signal).
+        domain_match_count = sum(
+            1 for domain in domains
+            for word in _DOMAIN_WORDS.get(domain, ())
+            if word in query_lower
+        )
+        if spec.domain in domains:
+            score += 1.0 * max(1, domain_match_count)
+        # Domain alias bridging (e.g. "files" ↔ "filesystem").
+        if spec.domain == "files" and "filesystem" in domains:
+            score += 0.75 * max(1, domain_match_count)
+        if spec.domain == "screen" and "desktop" in domains:
+            score += 0.75 * max(1, domain_match_count)
+
+        return score
+
+    def schemas(self, query: str = "", *, limit: Optional[int] = None,
+                include: Optional[Iterable[str]] = None) -> List[Dict[str, Any]]:
+        """Return relevant tool schemas for a query.
+
+        Replaces the old literal-keyword cap with relevance scoring so that
+        relevant tools are exposed without indiscriminately exposing every
+        tool. Blocked tools are never exposed.
+
+        Args:
+            query: Free-text user request; domain keywords match one relevance
+                signal among several (never the sole signal).
+            limit: Maximum number of schemas returned (default: 8). None = no cap.
+            include: Optional tool names to force-include (controlled discovery
+                for a capability the model needs that wasn't initially matched).
+        """
         query = (query or "").lower()
-        domain_words = {
-            "system": ("system", "battery", "cpu", "ram", "volume", "brightness", "process", "shutdown", "restart", "sleep", "lock", "environment", "hardware", "installed apps", "runtime", "resource"),
-            "processes": ("process", "task manager", "pid"),
-            "applications": ("application", "app", "launch", "open", "focus"),
-            "filesystem": ("file", "folder", "pdf", "document", "delete", "move", "search"),
-            "browser": ("google", "search", "youtube", "website", "browser", "tab", "scroll", "url"),
-            "media": ("music", "song", "track", "play", "pause", "mute", "unmute", "next", "previous"),
-            "writing": ("write", "draft", "paragraph", "compose", "insert", "paste", "type"),
-            "desktop": ("screen", "capture", "desktop", "window", "ocr", "visible", "monitor"),
-            "integrations": ("mcp", "server", "integration"),
-            "permissions": ("confirm", "confirmation", "approve", "approved", "yes", "reject", "cancel"),
-        }
+        limit = DEFAULT_SCHEMA_LIMIT if limit is None else max(0, int(limit))
+
+        domain_words = _DOMAIN_WORDS
         domains = {
             domain for domain, words in domain_words.items()
             if any(word in query for word in words)
         }
+
+        include_set = set(include or ())
         with self._lock:
-            specs = [spec for spec in self._tools.values() if spec.available and spec.risk != "blocked"]
-            if not query:
+            specs = [spec for spec in self._tools.values()
+                     if spec.available and spec.risk != "blocked"]
+
+            # Force-include requested tools (controlled discovery).
+            forced = {spec.name: spec for spec in specs if spec.name in include_set}
+            remaining = [spec for spec in specs if spec.name not in include_set]
+
+            if not query and not include_set:
                 schemas = [spec.schema() for spec in specs]
                 return schemas if limit is None else schemas[:limit]
-            if not domains:
-                domains = {"system", "browser", "media", "writing", "filesystem", "desktop"}
-            selected = [spec for spec in specs if spec.domain in domains or
-                        any(keyword.lower() in query for keyword in spec.keywords) or
-                        (spec.domain == "files" and "filesystem" in domains) or
-                        (spec.domain == "screen" and "desktop" in domains)]
-            if len(selected) <= 5:
-                schemas = [spec.schema() for spec in selected]
-                return schemas if limit is None else schemas[:limit]
-            ranked = sorted(
-                selected,
-                key=lambda spec: sum(1 for word in spec.keywords if word.lower() in query),
-                reverse=True,
-            )
-            schemas = [spec.schema() for spec in ranked]
+
+            scored = [(spec, self._relevance_score(spec, query, domains))
+                      for spec in remaining]
+            scored.sort(key=lambda item: item[1], reverse=True)
+            selected = [spec for spec, score in scored if score > 0]
+
+            if len(domains) > 1 and selected and limit > 0:
+                score_by_name = {spec.name: score for spec, score in scored}
+                buckets: Dict[str, List[ToolSpec]] = {domain: [] for domain in domains}
+                others: List[ToolSpec] = []
+                for spec in selected:
+                    bucket_domain = spec.domain
+                    if bucket_domain == "files" and "filesystem" in buckets:
+                        bucket_domain = "filesystem"
+                    elif bucket_domain == "screen" and "desktop" in buckets:
+                        bucket_domain = "desktop"
+                    if bucket_domain in buckets:
+                        buckets[bucket_domain].append(spec)
+                    else:
+                        others.append(spec)
+
+                non_empty_domains = [
+                    d for d, items in buckets.items() if items
+                ]
+                non_empty_domains.sort(
+                    key=lambda d: (score_by_name.get(buckets[d][0].name, 0.0), d),
+                    reverse=True,
+                )
+                top_score = scored[0][1] if scored else 0.0
+                target_count = max(0, limit - len(forced))
+
+                if len(non_empty_domains) > 1:
+                    diversified: List[ToolSpec] = []
+                    picked_names: set[str] = set()
+                    if limit < DEFAULT_SCHEMA_LIMIT and top_score >= 5.0:
+                        seed_domains = [
+                            d for d in non_empty_domains
+                            if score_by_name.get(buckets[d][0].name, 0.0) >= 5.0
+                        ]
+                        for domain in seed_domains:
+                            if len(diversified) >= target_count:
+                                break
+                            spec = buckets[domain][0]
+                            diversified.append(spec)
+                            picked_names.add(spec.name)
+                    else:
+                        positions = {d: 0 for d in non_empty_domains}
+                        while len(diversified) < target_count:
+                            progressed = False
+                            for domain in non_empty_domains:
+                                pos = positions[domain]
+                                items = buckets[domain]
+                                if pos < len(items):
+                                    spec = items[pos]
+                                    positions[domain] = pos + 1
+                                    if spec.name not in picked_names:
+                                        diversified.append(spec)
+                                        picked_names.add(spec.name)
+                                    progressed = True
+                                    if len(diversified) >= target_count:
+                                        break
+                            if not progressed:
+                                break
+                    for spec in selected:
+                        if spec.name not in picked_names:
+                            diversified.append(spec)
+                            picked_names.add(spec.name)
+                    selected = diversified
+
+            # If nothing scored above zero but there is a query, fall back to
+            # broad default domains (preserves prior behavior for vague input).
+            if not selected and query:
+                fallback = set(_DEFAULT_FALLBACK_DOMAINS)
+                selected = [spec for spec in remaining
+                            if spec.domain in fallback or
+                            any(keyword.lower() in query for keyword in spec.keywords)]
+                selected.sort(key=lambda spec: self._relevance_score(spec, query, fallback),
+                              reverse=True)
+
+            ordered = [forced[name] for name in (include or ()) if name in forced] + selected
+            schemas = [spec.schema() for spec in ordered]
             return schemas if limit is None else schemas[:limit]
+
+    def discover_relevant(self, query: str, *,
+                          limit: Optional[int] = None,
+                          include: Optional[Iterable[str]] = None) -> List[Dict[str, Any]]:
+        """Controlled discovery: relevant schemas for a query.
+
+        Thin wrapper around ``schemas()`` for callers that want to express
+        intent explicitly (e.g. the LLM needs a capability not initially
+        exposed). No separate LLM classification step is involved.
+        """
+        return self.schemas(query, limit=limit, include=include)

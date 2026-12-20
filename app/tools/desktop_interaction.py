@@ -35,27 +35,38 @@ def list_windows(*, cancellation_event=None):
     return windows_uia.list_windows(cancellation_event=cancellation_event)
 
 
-def inspect_window(window_title: str, target_process_id: int = 0, *, cancellation_event=None):
+def inspect_window(window_title: str = "", target_process_id: int = 0, *, target_hwnd: int = 0, cancellation_event=None):
     return windows_uia.inspect_window(window_title, target_process_id=target_process_id,
+                                      target_hwnd=target_hwnd,
                                       cancellation_event=cancellation_event)
 
 
 def act_on_control(window_title: str, locator: dict, action: str, value: str = "",
-                   target_process_id: int = 0, *, cancellation_event=None):
+                   target_process_id: int = 0, *, cancellation_event=None,
+                   vertical_percent: float = None, horizontal_percent: float = None,
+                   target_hwnd: int = 0):
     return windows_uia.act_on_control(window_title, locator, action, value,
                                       target_process_id=target_process_id,
-                                      cancellation_event=cancellation_event)
+                                      cancellation_event=cancellation_event,
+                                      vertical_percent=vertical_percent,
+                                      horizontal_percent=horizontal_percent,
+                                      target_hwnd=target_hwnd)
 
 
 def read_control_value(window_title: str, locator: dict, target_process_id: int = 0,
-                       *, cancellation_event=None):
+                       *, target_hwnd: int = 0, cancellation_event=None):
     return windows_uia.read_control_value(window_title, locator,
                                           target_process_id=target_process_id,
+                                          target_hwnd=target_hwnd,
                                           cancellation_event=cancellation_event)
 
 
-def act_on_window(window_title: str, action: str, *, cancellation_event=None):
-    return windows_uia.act_on_window(window_title, action, cancellation_event=cancellation_event)
+def act_on_window(window_title: str, action: str, target_process_id: int = 0,
+                  target_hwnd: int = 0, *, cancellation_event=None):
+    return windows_uia.act_on_window(window_title, action,
+                                     target_process_id=target_process_id,
+                                     target_hwnd=target_hwnd,
+                                     cancellation_event=cancellation_event)
 
 
 def _read_ocr(path: str):
